@@ -29,9 +29,21 @@ export interface Task {
   done: boolean;
   date: string;
   photo_url: string | null;
+  /** Total de comentarios; undefined si la tabla task_comments aun no existe. */
+  comment_count?: number;
 }
 
-export type NotificationType = 'task_created' | 'task_done' | 'expense_created' | 'shopping_added';
+export interface TaskComment {
+  id: number;
+  task_id: number;
+  author_id: string;
+  body: string;
+  created_at: string;
+  /** Solo cliente: comentario optimista aun no confirmado (id temporal negativo). */
+  pending?: boolean;
+}
+
+export type NotificationType = 'task_created' | 'task_done' | 'expense_created' | 'shopping_added' | 'comment_created';
 
 export interface NotificationPayload {
   title: string;
@@ -58,5 +70,11 @@ export interface ShoppingItem {
   bought_by_id: string | null;
 }
 
-export type Route = 'mantenedor' | 'historico' | 'cuentas' | 'nidito' | 'superduper';
-export const ROUTES: Route[] = ['mantenedor', 'historico', 'cuentas', 'nidito', 'superduper'];
+export type Route = 'calculadora' | 'mantenedor' | 'historico' | 'cuentas' | 'nidito' | 'superduper';
+export const ROUTES: Route[] = ['calculadora', 'mantenedor', 'historico', 'cuentas', 'nidito', 'superduper'];
+
+export interface SalaryState {
+  /** false si la tabla salaries aun no existe. */
+  available: boolean;
+  byUser: Record<string, number>;
+}

@@ -15,7 +15,7 @@ import IconSprite from './components/IconSprite';
 import LoginView from './components/LoginView';
 import AppShell from './components/AppShell';
 import WarmUp from './components/WarmUp';
-import { useShoppingRealtime } from './lib/realtime';
+import { useShoppingRealtime, useTaskCommentsRealtime, useSalariesRealtime } from './lib/realtime';
 import { AccountListSkeleton, BillGridSkeleton, ShopListSkeleton } from './components/Skeletons';
 
 // Titulo de Cuentas para el esqueleto: depende de la fecha, asi que en el prerender usa un texto fijo
@@ -36,6 +36,10 @@ const CuentasView = dynamic(() => import('./components/views/CuentasView'), {
 const HistoricoView = dynamic(() => import('./components/views/HistoricoView'), {
   ssr: false,
   loading: () => <BillGridSkeleton title="Histórico" />,
+});
+const CalculadoraView = dynamic(() => import('./components/views/CalculadoraView'), {
+  ssr: false,
+  loading: () => <BillGridSkeleton count={2} title="Calculadora" />,
 });
 const MantenedorView = dynamic(() => import('./components/views/MantenedorView'), {
   ssr: false,
@@ -62,7 +66,7 @@ export default function FortachonesApp() {
   const [sessionChecked, setSessionChecked] = useState(false);
   const [warm, setWarm] = useState(false);
   const [notifKey, setNotifKey] = useState(0);
-  const [openTaskId, setOpenTaskId] = useState<number | null>(null);
+  const [openTask, setOpenTask] = useState<{ id: number; focus: 'comments' | null } | null>(null);
 
   // Restaura la sesion y perfiles en segundo plano: el shell ya esta pintado.
   useEffect(() => {
@@ -98,9 +102,9 @@ export default function FortachonesApp() {
     qc.clear();
   }, [qc]);
 
-  const handleOpenTask = useCallback((taskId: number) => {
+  const handleOpenTask = useCallback((taskId: number, focus?: 'comments' | null) => {
     navigateTo('nidito');
-    setOpenTaskId(taskId);
+    setOpenTask({ id: taskId, focus: focus ?? null });
   }, []);
 
   // Service worker de push + mensajes del SW (abrir tarea / refrescar campana).
@@ -108,8 +112,10 @@ export default function FortachonesApp() {
     registerServiceWorker();
     if (!('serviceWorker' in navigator)) return;
     const onMessage = (e: MessageEvent) => {
-      const data = e.data as { type?: string; taskId?: number; route?: string } | null;
-      if (data?.type === 'open-task' && typeof data.taskId === 'number') handleOpenTask(data.taskId);
+      const data = e.data as { type?: string; taskId?: number; route?: string; focus?: string | null } | null;
+      if (data?.type === 'open-task' && typeof data.taskId === 'number') {
+        handleOpenTask(data.taskId, data.focus === 'comments' ? 'comments' : null);
+      }
       else if (data?.type === 'navigate' && ROUTES.includes(data.route as Route)) navigateTo(data.route as Route);
       else if (data?.type === 'push-received') setNotifKey(k => k + 1);
     };
@@ -124,14 +130,17 @@ export default function FortachonesApp() {
     const raw = new URLSearchParams(window.location.search).get('task');
     if (raw === null) return;
     const id = Number(raw);
-    if (Number.isInteger(id) && id > 0) queueMicrotask(() => handleOpenTask(id));
+    const focus = new URLSearchParams(window.location.search).get('focus') === 'comments' ? 'comments' : null;
+    if (Number.isInteger(id) && id > 0) queueMicrotask(() => handleOpenTask(id, focus));
     window.history.replaceState(null, '', '/#nidito');
   }, [hasUser, handleOpenTask]);
 
-  const handleTaskOpened = useCallback(() => setOpenTaskId(null), []);
+  const handleTaskOpened = useCallback(() => setOpenTask(null), []);
   const handleNotifChange = useCallback(() => setNotifKey(k => k + 1), []);
   const handleWarm = useCallback(() => setWarm(true), []);
   useShoppingRealtime(!!user);
+  useTaskCommentsRealtime(!!user, user?.id);
+  useSalariesRealtime(!!user);
 
   // El login solo aparece cuando se sabe que no hay sesion (evita parpadeo para usuarios con sesion guardada).
   const showLogin = !user && (sessionChecked || storedSession === 'no');
@@ -162,6 +171,9 @@ export default function FortachonesApp() {
       >
         {ROUTES.map(r => (
           <div key={r} id={`view-${r}`} hidden={r !== route}>
+            {(r === route || warm) && r === 'calculadora' && (
+              <CalculadoraView user={user} allUsers={allUsers} isActive={dataReady && route === 'calculadora'} showToast={showToast} />
+            )}
             {(r === route || warm) && r === 'cuentas' && (
               <CuentasView user={user} allUsers={allUsers} isActive={dataReady && route === 'cuentas'} showToast={showToast} />
             )}
@@ -174,7 +186,7 @@ export default function FortachonesApp() {
             {(r === route || warm) && r === 'nidito' && (
               <NiditoView
                 user={user} allUsers={allUsers} isActive={dataReady && route === 'nidito'}
-                initialOpenTaskId={openTaskId} onTaskOpened={handleTaskOpened}
+                initialOpenTaskId={openTask?.id ?? null} initialFocus={openTask?.focus ?? null} onTaskOpened={handleTaskOpened}
                 onNotifChange={handleNotifChange}
                 showToast={showToast}
               />

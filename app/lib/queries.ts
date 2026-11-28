@@ -1,8 +1,8 @@
 import { queryOptions, useQuery, type QueryClient } from '@tanstack/react-query';
-import type { Account, Expense, ShoppingItem, Task } from './types';
+import type { Account, Expense, SalaryState, ShoppingItem, Task, TaskComment } from './types';
 import {
   getAccounts, getExpenses, getExpenseMonths, getExpenseCountsByAccount,
-  getTasks, getShoppingItems,
+  getTasks, getShoppingItems, getTaskComments, getSalaries,
 } from './services';
 import { CHART_MONTHS, Format, lastMonths } from './format';
 
@@ -13,6 +13,8 @@ export const keys = {
   expenseCounts: ['expense-counts'] as const,
   tasks: ['tasks'] as const,
   shopping: ['shopping'] as const,
+  salaries: ['salaries'] as const,
+  taskComments: (taskId: number) => ['task-comments', taskId] as const,
   notifications: (userId: string) => ['notifications', userId] as const,
   unread: (userId: string) => ['notifications-unread', userId] as const,
 };
@@ -25,6 +27,9 @@ export const expenseMonthsOptions = queryOptions({ queryKey: keys.expenseMonths,
 export const expenseCountsOptions = queryOptions({ queryKey: keys.expenseCounts, queryFn: getExpenseCountsByAccount });
 export const tasksOptions = queryOptions({ queryKey: keys.tasks, queryFn: getTasks });
 export const shoppingOptions = queryOptions({ queryKey: keys.shopping, queryFn: getShoppingItems });
+export const salariesOptions = queryOptions({ queryKey: keys.salaries, queryFn: getSalaries });
+export const taskCommentsOptions = (taskId: number) =>
+  queryOptions({ queryKey: keys.taskComments(taskId), queryFn: () => getTaskComments(taskId) });
 
 // `enabled` = la vista esta activa: se carga al entrar y se revalida en segundo plano al volver.
 export const useAccounts = (enabled: boolean) => useQuery({ ...accountsOptions, enabled });
@@ -40,6 +45,12 @@ export const useTasks = (enabled: boolean) => useQuery({ ...tasksOptions, enable
 
 export const useShoppingItems = (enabled: boolean) => useQuery({ ...shoppingOptions, enabled });
 
+export const useSalaries = (enabled: boolean) => useQuery({ ...salariesOptions, enabled });
+
+// Con taskId null la consulta queda inactiva (detalle cerrado).
+export const useTaskComments = (taskId: number | null) =>
+  useQuery({ ...taskCommentsOptions(taskId ?? -1), enabled: taskId != null });
+
 /**
  * Precarga los datos de todas las vistas. Lo que ya esta en cache fresco o en vuelo no se repite
  * (React Query deduplica por key). Los meses coinciden con los que piden Cuentas e Historico por defecto.
@@ -53,6 +64,7 @@ export function prefetchAllViews(qc: QueryClient) {
     qc.prefetchQuery(expenseCountsOptions),
     qc.prefetchQuery(tasksOptions),
     qc.prefetchQuery(shoppingOptions),
+    qc.prefetchQuery(salariesOptions),
   ]);
 }
 
@@ -86,3 +98,14 @@ export const setTasksCache = (qc: QueryClient, fn: (old: Task[]) => Task[]) =>
 
 export const setShoppingCache = (qc: QueryClient, fn: (old: ShoppingItem[]) => ShoppingItem[]) =>
   qc.setQueryData<ShoppingItem[]>(keys.shopping, old => (old ? fn(old) : old));
+
+export const setSalariesCache = (qc: QueryClient, fn: (old: SalaryState) => SalaryState) =>
+  qc.setQueryData<SalaryState>(keys.salaries, old => (old ? fn(old) : old));
+
+export const setCommentsCache = (qc: QueryClient, taskId: number, fn: (old: TaskComment[]) => TaskComment[]) =>
+  qc.setQueryData<TaskComment[]>(keys.taskComments(taskId), old => (old ? fn(old) : old));
+
+/** Ajusta el contador de comentarios de la tarjeta (nunca baja de 0). */
+export const bumpCommentCount = (qc: QueryClient, taskId: number, delta: number) =>
+  setTasksCache(qc, old =>
+    old.map(t => (t.id === taskId ? { ...t, comment_count: Math.max(0, (t.comment_count ?? 0) + delta) } : t)));

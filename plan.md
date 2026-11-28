@@ -1,112 +1,128 @@
-# Plan: Web Push (PWA Android, app cerrada)
+# Plan: Calculadora de gastos proporcional al sueldo
 
 ## 1. Alcance y supuestos
-- Entra: service worker con push/notificationclick, activar/desactivar push desde el drawer, tabla `push_subscriptions` con RLS, ruta API `POST /api/push/notify` invocada por Database Webhook en INSERT de `notifications`, limpieza 404/410, deep link a la tarea.
-- No entra: offline/caché del SW, `pushsubscriptionchange` con auth en el SW, iOS, push para gastos/compras (hoy solo se insertan notificaciones al CREAR tareas en Nidito: `NiditoView.handleTaskSaved` -> `addNotification(partner.id, task.id)`; completar tarea no notifica).
-- Supuestos: no hay CLAUDE.md; se sigue la estructura actual (`app/lib/*` servicios cliente, `app/components/*`). `profiles.id` = `auth.users.id` (uuid). `notifications` = (id, recipient_id, task_id, read). No existe `app/api/` ni framework de tests. Producción en Vercel sin Deployment Protection en el dominio de prod. No se ejecutó SQL ni MCP.
-- Decisión de envío: **ruta API Next + `web-push`** (no Edge Function). Motivo: `web-push` es Node nativo (Deno requiere port/npm compat), un solo deploy (Vercel), env centralizadas, y se prueba localmente con curl.
+- Entra: vista `calculadora` (a la izquierda de Mantenedor), sueldos compartidos en Supabase (`salaries`), modal "Editar sueldos", input reactivo "Monto a repartir" con reparto exacto en pesos, Realtime de sueldos, `docs/calculator-setup.md`, script de verificación numérica.
+- No entra: historial de sueldos, guardar los repartos calculados, push/notificaciones de cambios de sueldo (dato sensible; no se notifica), más de 2 personas.
+- Supuestos: solo existen 2 perfiles (`fortachon`, `fortachona`) y son los únicos usuarios autenticados; `profiles.id = auth.users.id` (uuid, ver docs/comments-setup.md). No hay CLAUDE.md ni suite de tests; Node 24 ejecuta `.ts` sin build (type stripping).
+- **Discrepancia del ejemplo**: 1.500.000 / 2.700.000 = 55,56 %, no 55 %. El reparto exacto de 100.000 es 55.556 / 44.444. El ejemplo del usuario (55.000 / 45.000) solo sale si el % se redondea a entero antes de repartir. Por defecto se sigue el ejemplo (D1), con una constante para cambiarlo.
+- Árbol de trabajo con cambios sin commitear (feature comentarios): no revertir ni reformatear esos archivos.
 
-## 2. Archivos
-| Archivo | Acción | Responsabilidad |
-|---|---|---|
-| `public/sw.js` | crear | `push` -> `showNotification`; `notificationclick` -> enfocar/abrir; postMessage a clientes |
-| `next.config.ts` | modificar | `headers()` para `/sw.js`: `Content-Type: application/javascript; charset=utf-8`, `Cache-Control: no-cache, no-store, must-revalidate`, `Content-Security-Policy: default-src 'self'; script-src 'self'` |
-| `app/lib/push.ts` | crear (cliente) | soporte, registro SW, suscribir/desuscribir, `urlBase64ToUint8Array` |
-| `app/lib/use-push.ts` | crear (cliente) | hook de estado para la UI |
-| `app/lib/services.ts` | modificar | `savePushSubscription`, `deletePushSubscription` (supabase anon + RLS, igual que el resto) |
-| `app/lib/push-server.ts` | crear (solo servidor) | cliente service-role, `buildPayload`, `sendToUser` con limpieza 404/410 |
-| `app/api/push/notify/route.ts` | crear | `POST`: auth secreto, validación, orquesta envío |
-| `app/components/AppShell.tsx` | modificar | botón en `drawer-foot` (icono `#i-bell` existente) |
-| `app/page.tsx` | modificar | registrar SW al montar, deep link `?task=`, mensajes del SW, desuscribir en logout |
-| `docs/push-setup.md` | crear | SQL de sección 3 + pasos manuales de sección 5 |
-| `package.json` | modificar | deps `web-push`; devDeps `@types/web-push` |
+## 2. Navegación
+- Orden final de `ROUTES` (types.ts): `calculadora, mantenedor, historico, cuentas, nidito, superduper`. Ruta por defecto sigue `cuentas`.
+- `route-store.ts`, swipe de AppShell, page-dots y el mensaje `navigate` del SW usan `ROUTES` y no se tocan: el swipe a la derecha desde Mantenedor abre Calculadora; `/#calculadora` funciona como enlace directo.
+- AppShell: agregar `['calculadora','Calculadora']` como primer ítem de la lista del drawer (está escrita a mano, no deriva de ROUTES).
+- page.tsx: `dynamic(() => import('./components/views/CalculadoraView'), { ssr:false, loading: () => <BillGridSkeleton count={2} title="Calculadora" /> })` y su rama en el `ROUTES.map` (`user`, `allUsers`, `isActive`, `showToast`).
+- Ícono: no se agrega. El drawer no usa íconos; los avatares `face-a`/`face-b` del sprite cubren las tarjetas.
 
-## 3. Contratos
-- Cliente (`push.ts`): `isPushSupported(): boolean`; `registerServiceWorker(): Promise<ServiceWorkerRegistration|null>` (`register('/sw.js', { scope: '/', updateViaCache: 'none' })`); `type PushState = 'unsupported'|'default'|'denied'|'subscribed'|'unsubscribed'`; `getPushState(): Promise<PushState>`; `subscribePush(userId): Promise<PushState>` (pide `Notification.requestPermission()` SOLO desde onClick; `pushManager.subscribe({ userVisibleOnly: true, applicationServerKey })`; guarda `sub.toJSON()`); `unsubscribePush(): Promise<void>` (borra fila por endpoint y luego `sub.unsubscribe()`); `resyncPush(userId)` (si hay sub y permiso granted, upsert; cubre rotación de endpoint y cambio de usuario).
-- Hook: `usePush(user: User|null) => { state, busy, enable(), disable() }`.
-- Services: `savePushSubscription(userId: string, sub: PushSubscriptionJSON, userAgent: string)` -> `upsert({ user_id, endpoint, p256dh: keys.p256dh, auth: keys.auth, user_agent, updated_at }, { onConflict: 'endpoint' })`; `deletePushSubscription(endpoint: string)`.
-- Webhook entrante (formato Supabase): `{ type: 'INSERT', table: 'notifications', schema: 'public', record: { id: number, recipient_id: string, task_id: number, read: boolean }, old_record: null }`. Header `x-webhook-secret: <PUSH_WEBHOOK_SECRET>` (comparar con `crypto.timingSafeEqual`, mismas longitudes). Validación con type guard manual (no hay zod).
-- Payload push (JSON): `{ title: 'Nidito de amor', body: '<autor> agregó <titulo>', url: '/?task=<task_id>#nidito', tag: 'task-<task_id>', taskId: number }`. Opciones `web-push`: `TTL: 86400`, `urgency: 'high'`.
-- Respuestas ruta: 200 `{ sent, removed, failed }` | 200 `{ skipped: 'self'|'not_insert'|'no_subscriptions' }` | 400 cuerpo inválido | 401 secreto ausente/incorrecto | 404 tarea inexistente | 405 otros métodos (implícito) | 500 env faltante o error DB.
-- Lógica: tarea (`title, author_id`) por `task_id`; si `author_id === recipient_id` -> skip (evita notificar al autor); `display_name` del autor desde `profiles`; subs `where user_id = recipient_id`; `Promise.allSettled`; `statusCode 404|410` -> delete por endpoint.
-- SW: `push`: `showNotification(title, { body, icon: '/icons/icon-192.png', badge: '/icons/icon-192.png' (ver riesgos), tag, renotify: true, data: { url, taskId } })` + postMessage `{ type: 'push-received' }` a clientes abiertos. `notificationclick`: `close()`; `clients.matchAll({ type: 'window', includeUncontrolled: true })`; si hay ventana del mismo origen -> `focus()` + postMessage `{ type: 'open-task', taskId }`; si no -> `clients.openWindow(data.url)`.
-- `page.tsx`: al montar con sesión lee `URLSearchParams(location.search).get('task')` -> `handleOpenTask(id)` y `history.replaceState(null, '', '/#nidito')`; listener `navigator.serviceWorker 'message'`: `open-task` -> `handleOpenTask`, `push-received` -> `setNotifKey(k+1)`. Logout: `await unsubscribePush()` ANTES de `signOut()` (RLS necesita sesión); errores ignorados.
-- UI drawer: unsupported -> oculto; default/unsubscribed -> "Activar notificaciones"; subscribed -> "Desactivar notificaciones"; denied -> texto "Bloqueadas: habilítalas en Ajustes de Android" (deshabilitado). Toast en éxito/fallo vía `showToast`.
-
-### SQL (para `docs/push-setup.md`)
+## 3. Datos (recomendado: tabla `salaries`)
+- Tabla en Supabase: ambos celulares ven lo mismo, se protege con RLS y tiene Realtime. Columna en `profiles`: depende de una RLS de profiles que no está en el repo y expone el sueldo en cada `select('*')` de perfiles (getAllProfiles), así que se descarta. localStorage: no se sincroniza entre los dos celulares, así que se descarta.
+- Permisos: ambos leen y editan ambos sueldos (D2), porque el modal edita los dos. Se guarda `updated_by` para saber quién cambió cada uno.
+- SQL idempotente para `docs/calculator-setup.md` (incluir también la verificación con `pg_policies` y `pg_publication_tables` y la prueba manual, igual que comments-setup.md):
 ```sql
-create table if not exists public.push_subscriptions (
-  id bigint generated always as identity primary key,
-  user_id uuid not null references auth.users(id) on delete cascade,
-  endpoint text not null unique,
-  p256dh text not null,
-  auth text not null,
-  user_agent text,
-  created_at timestamptz not null default now(),
+create table if not exists public.salaries (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  amount bigint not null default 0 constraint salaries_amount_range check (amount between 0 and 999999999),
+  updated_by uuid default auth.uid() references auth.users(id) on delete set null,
   updated_at timestamptz not null default now()
 );
-create index if not exists push_subscriptions_user_id_idx on public.push_subscriptions (user_id);
-alter table public.push_subscriptions enable row level security;
-create policy "push_subs_select_own" on public.push_subscriptions for select to authenticated using ((select auth.uid()) = user_id);
-create policy "push_subs_insert_own" on public.push_subscriptions for insert to authenticated with check ((select auth.uid()) = user_id);
-create policy "push_subs_update_own" on public.push_subscriptions for update to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
-create policy "push_subs_delete_own" on public.push_subscriptions for delete to authenticated using ((select auth.uid()) = user_id);
--- Verificacion
-select polname, polcmd from pg_policies where tablename = 'push_subscriptions';
+alter table public.salaries enable row level security;
+revoke all on public.salaries from anon;
+drop policy if exists "salaries_select_couple" on public.salaries;
+create policy "salaries_select_couple" on public.salaries for select to authenticated
+  using (exists (select 1 from public.profiles p where p.id = (select auth.uid())));
+drop policy if exists "salaries_insert_couple" on public.salaries;
+create policy "salaries_insert_couple" on public.salaries for insert to authenticated
+  with check (exists (select 1 from public.profiles p where p.id = (select auth.uid()))
+    and exists (select 1 from public.profiles p where p.id = salaries.user_id)
+    and updated_by = (select auth.uid()));
+drop policy if exists "salaries_update_couple" on public.salaries;
+create policy "salaries_update_couple" on public.salaries for update to authenticated
+  using (exists (select 1 from public.profiles p where p.id = (select auth.uid())))
+  with check (exists (select 1 from public.profiles p where p.id = salaries.user_id)
+    and updated_by = (select auth.uid()));
+-- Sin policy DELETE. Variante D2 "cada uno el suyo": agregar `and user_id = (select auth.uid())` en insert/update.
+do $$ begin
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime'
+                 and schemaname = 'public' and tablename = 'salaries') then
+    alter publication supabase_realtime add table public.salaries;
+  end if;
+end $$;
+notify pgrst, 'reload schema';
 ```
-El service role ignora RLS (lo usa solo la ruta API).
+- Fallback: si el error es `PGRST205` o `42P01` (la tabla no existe), `getSalaries` devuelve `{ available:false, byUser:{} }` y la vista muestra un estado vacío sin romperse. Cualquier otro error se lanza y la vista muestra el error con "Reintentar".
 
-## 4. SOLID
-- SRP: SW solo presenta/navega; `push.ts` solo API del navegador; `services.ts` solo persistencia; `push-server.ts` solo envío; la ruta solo auth+validación+orquestación.
-- DIP/OCP: `push-server.ts` recibe datos ya resueltos (`sendToUser(userId, payload)`), reutilizable si mañana se notifican gastos/compras sin tocar la ruta de transporte.
-- ISP: el hook expone solo `state/enable/disable` a AppShell.
+## 4. Contratos
+- `types.ts`: `Route` + `'calculadora'`; `interface SalaryState { available: boolean; byUser: Record<string, number> }`.
+- `services.ts`: `getSalaries(): Promise<SalaryState>` (select `user_id, amount`); `saveSalaries(entries: {userId: string; amount: number}[], actorId: string): Promise<void>`, que hace `upsert` con `onConflict:'user_id'`, `updated_by: actorId` y `updated_at` ISO, y lanza si hay error. Validar antes: entero, 0 ≤ amount ≤ 999.999.999.
+- `queries.ts`: `keys.salaries = ['salaries']`, `salariesOptions`, `useSalaries(enabled)`, `setSalariesCache(qc, fn)`, y `prefetchQuery(salariesOptions)` en `prefetchAllViews`.
+- `realtime.ts`: `useSalariesRealtime(enabled)` con canal `'salaries'`. Cada evento invalida `keys.salaries` (son 2 filas, no hace falta merge fino); también revalida al reconectar y al volver a la pestaña, igual que shopping. Se monta en page.tsx.
+- `app/lib/split.ts` (sin imports, para poder ejecutarlo con node):
+  `export const PERCENT_DECIMALS: number | null = 0` (null = proporción exacta);
+  `export interface Share { id: string; salary: number; percent: number; amount: number }`;
+  `export function splitProportional(amount: number, salaries: {id: string; salary: number}[], percentDecimals = PERCENT_DECIMALS): Share[] | null`.
+  - Devuelve null si la suma de sueldos es 0. amount ≤ 0 o NaN se trata como 0. Cálculo interno con BigInt (evita perder precisión con montos grandes).
+  - Si `percentDecimals` es un número: los % se redondean por mayor resto para que sumen exactamente 100. El monto se reparte con esos % y el residuo en pesos va por mayor resto. Si es null: el monto se reparte directo por sueldo, también por mayor resto.
+  - Empates: gana el sueldo mayor y, si sigue el empate, el orden de entrada. Invariante: la suma de los `amount` es exactamente el monto.
+- `format.ts`: `Format.thousands(n)` con `Intl.NumberFormat('es-CL', { maximumFractionDigits:0, useGrouping:'always' })`, que da "1.500" y "1.500.000". `parseAmountInput(text, maxDigits = 12): number | null` corta en la primera coma, quita todo lo que no sea dígito (`$`, `.`, `-`, espacios), recorta a `maxDigits` y devuelve null si queda vacío.
+- `AmountInput.tsx`: input controlado `{ id, value: number|null, onChange(n|null), maxDigits, label?, ...aria }`, con `type="text" inputMode="numeric" autoComplete="off" enterKeyHint="done"`. Muestra el valor formateado en cada tecla y repone el cursor contando dígitos para que no salte al final.
+- `SalaryModal.tsx`: `{ users: User[]; salaries: Record<string,number>; actor: User; onClose(): void; showToast(m): void }`. Usa `<dialog>` + `.modal-form` + `.modal-actions` igual que ShopEditModal: una fila con avatar y un AmountInput (máx. 9 dígitos) por persona, Cancelar/Guardar, botón deshabilitado y "Guardando…" mientras guarda. Optimista: aplica `setSalariesCache` y llama `saveSalaries`. Si falla, revierte, muestra un toast y deja el modal abierto. Si funciona, muestra "Sueldos actualizados" y cierra. Se carga con `dynamic` y se agrega a WarmUp.
 
-## 5. Orden de implementación
-1. `npm i web-push` y `npm i -D @types/web-push`.
-2. `docs/push-setup.md` (SQL + pasos manuales). Usuario ejecuta SQL.
-3. `public/sw.js` + headers en `next.config.ts`.
-4. `push.ts`, services, `use-push.ts`.
-5. Botón en AppShell; registro SW, deep link, mensajes y logout en `page.tsx`.
-6. `push-server.ts` + `app/api/push/notify/route.ts` (runtime Node por defecto; no añadir `export const dynamic`, incompatible con `cacheComponents`).
-7. `tsc --noEmit`, `npm run lint`, `npm run build`; deploy; configurar webhook; prueba en dispositivo.
+## 5. UX de CalculadoraView (memo, mismo patrón que SuperduperView)
+- Banda: `h1` "Calculadora" y `band-note` "Total sueldos $2.700.000", o "Sin sueldos aún" si no hay.
+- Panel 1 "Monto a repartir" (`.panel narrow`): `.field` con AmountInput (máx. 12 dígitos). Debajo, `.bill-grid` con 2 `.bill` (`div`, no botón) por persona: avatar en `bill-media data-user`, `bill-name` con el nombre, `bill-amount` con `Format.money(parte)` y `bill-by` con "55 % del total". Abajo, el hint "Suman $100.000". El cálculo corre en cada tecla, sin botón.
+- Panel 2 "Sueldos": `panel-head` con h2 y `btn btn-ghost` "Editar sueldos" (deshabilitado si `available=false`), 2 filas avatar + nombre + `Format.money(sueldo)` + %, y el total.
+- Personas: `allUsers` ordenados `fortachon`, `fortachona`. Mientras no haya perfiles o la query esté pendiente, se muestra `BillGridSkeleton count=2`.
+- Estados:
+  - Sin tabla: `.empty` "La calculadora aún no está configurada" y sueldos en $0.
+  - Ambos sueldos en 0: `.empty` "Ingresa los sueldos para calcular" con el botón de editar.
+  - Monto vacío: las tarjetas muestran $0.
+  - Un sueldo en 0: esa persona paga 0 (0 %) y la otra el 100 %.
+  - Error: `.form-error` con un botón "Reintentar" que hace `refetch`.
+- % visible: entero por defecto (D1), formateado como "55 %" con `Intl` es-CL.
+- Accesibilidad: label visible en cada input; resultados en `aria-live="polite"`; foco al primer input al abrir el modal; `enterKeyHint`. Los inputs ya están excluidos del swipe con mouse (`MOUSE_IGNORE`).
+- CSS: reutilizar clases existentes. Solo se permite agregar 1 o 2 reglas `.calc-*` en globals.css (fila del total, separación) con los tokens actuales, sin tocar reglas existentes.
 
-## 6. Pasos manuales del usuario
-1. `npx web-push generate-vapid-keys` (una vez; guardar privada fuera del repo).
-2. Vercel (Production y Preview) y `.env.local`: `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT=mailto:<correo>`, `SUPABASE_SERVICE_ROLE_KEY` (Supabase > Settings > API), `PUSH_WEBHOOK_SECRET` (`openssl rand -hex 32`). Redeploy (NEXT_PUBLIC se inyecta en build).
-3. Supabase SQL editor: ejecutar SQL de sección 3.
-4. Supabase > Database > Webhooks: tabla `public.notifications`, evento INSERT, HTTP POST a `https://<dominio-prod>/api/push/notify`, header `x-webhook-secret`, timeout 5000 ms.
-5. Android Chrome: abrir dominio prod, "Instalar app", abrir la PWA, drawer > Activar notificaciones > Permitir. Verificar en Ajustes > Apps > Fortachones > Notificaciones que estén activas y sin ahorro de batería restrictivo.
+## 6. Archivos y orden de implementación
+1. `app/lib/split.ts` + funciones nuevas en `format.ts` + `scripts/check-split.mjs`, que importa `../app/lib/split.ts` y `../app/lib/format.ts`, usa `node:assert` y se ejecuta con `node scripts/check-split.mjs`.
+2. `docs/calculator-setup.md` (SQL de la sección 3, verificación y prueba manual).
+3. types.ts → services.ts → queries.ts (con prefetch) → realtime.ts.
+4. `AmountInput.tsx` → `SalaryModal.tsx` → `views/CalculadoraView.tsx`.
+5. Integración: page.tsx (dynamic, rama de render, `useSalariesRealtime`), AppShell (ítem del drawer), WarmUp (`import('./SalaryModal')`), globals.css (mínimo).
 
-## 7. Manifest (verificado)
-`public/manifest.json` ya cumple: `display: standalone`, `start_url: /`, `scope: /`, `id: /`, iconos 192/512 `any` y `maskable`, enlazado en `app/layout.tsx` (`metadata.manifest`). No requiere cambios. Tester: Chrome DevTools > Application > Manifest sin errores.
+## 7. Criterios de aceptación y pruebas
+- `npx tsc --noEmit`, `npm run lint`, `npm run build` y `node scripts/check-split.mjs` pasan sin errores.
+- Casos de `splitProportional` (orden `[fortachon, fortachona]`):
+  1. 1.500.000 / 1.200.000, 100.000 → 55 % / 45 %, 55.000 / 45.000. Con null: 55.556 / 44.444.
+  2. Mismos sueldos, monto 1 → 1 / 0.
+  3. 1.000.000 / 1.000.000, monto 101 → 51 / 50 (empate: gana el orden de entrada).
+  4. 101 / 99 (50,5 % / 49,5 %) → % 51 / 49 (gana el sueldo mayor).
+  5. 1 / 2 → % 33 / 67 (suman 100).
+  6. 0 / 1.000.000, monto 50.000 → 0 / 50.000, 0 % / 100 %.
+  7. 0 / 0 → null.
+  8. Monto 0, negativo o NaN → 0 / 0.
+  9. Monto 999.999.999.999 → la suma es exacta.
+  10. En todos los casos la suma de las partes es igual al monto.
+- Casos de `parseAmountInput` y `thousands`: "1.500.000" → 1500000; "$ 1.500.000" → 1500000; "-500" → 500; "007" → 7; "1500,75" → 1500; "" y "abc" → null; 13 dígitos → se recortan a 12; `thousands(1500)` = "1.500"; `thousands(0)` = "0".
+- Pruebas manuales con dos sesiones (A y B):
+  - El orden del drawer y los 6 puntos de página son correctos.
+  - Swipe a la derecha desde Mantenedor abre Calculadora y desde Calculadora no hay vista más a la izquierda.
+  - `/#calculadora` abre la vista directo.
+  - A edita los sueldos y B los ve sin recargar.
+  - Escribir 100000 muestra "100.000" con el cursor estable y 55.000 / 45.000.
+  - Antes del SQL la vista muestra el estado vacío y la app no falla.
+  - Modo oscuro, teclado numérico en Android y logout (`qc.clear` borra los sueldos de la cache).
+- Seguridad (no ejecutado por el planner): con la clave anon y sin sesión, `select` a `salaries` devuelve 0 filas o error.
 
-## 8. Criterios de aceptación
-- `/sw.js` responde 200 con `Cache-Control: no-cache, no-store, must-revalidate`; SW activo con scope `/`.
-- El permiso solo se pide tras click en el drawer; denied muestra el mensaje y no vuelve a pedir.
-- Activar crea 1 fila por dispositivo; reactivar no duplica (endpoint único); desactivar o logout borra la fila.
-- Crear tarea en Nidito con la app del destinatario CERRADA -> llega notificación con icono; tocarla abre la PWA en Nidito con el detalle de la tarea.
-- El autor nunca recibe push de su propia tarea.
-- Endpoint inválido (410/404) se elimina de la tabla.
-- `tsc`, lint y build pasan.
+## 8. Riesgos y deuda
+- El redondeo del % a entero se desvía hasta 0,5 % del monto frente a la proporción exacta. Se informa al usuario (D1).
+- Que `useGrouping:'always'` llegue a todos los navegadores: es soportado en navegadores modernos y Node 24. Si no, el texto cae a "1500", lo que solo afecta lo visual.
+- La RLS depende de que solo la pareja tenga perfil. Si se agrega un tercer usuario, hay que revisar las policies.
+- Hay caché de sueldos en memoria (React Query, sin persistencia): aceptable.
+- Deuda detectada (sin abordar): la lista del drawer está duplicada respecto de ROUTES; no existe una suite de tests.
 
-## 9. Casos de prueba
-Automatizables (local `npm run dev` + curl/Invoke-RestMethod a `/api/push/notify`):
-- 401: sin header / secreto erróneo. 400: JSON inválido, sin `record`, `task_id` no numérico. 200 skipped `not_insert` (type UPDATE).
-- 404: `task_id` inexistente. 200 skipped `self`: recipient = author. 200 `no_subscriptions`. 500: sin `VAPID_PRIVATE_KEY` o `SUPABASE_SERVICE_ROLE_KEY`.
-- Feliz: fila de prueba en `push_subscriptions` con endpoint falso -> `failed`/`removed` y la fila desaparece si responde 404/410.
-- Estático: `npx tsc --noEmit`, `npm run lint`, `npm run build`.
-Manuales (dispositivo / DevTools):
-- DevTools > Application > Service Workers > "Push" con payload JSON de ejemplo -> notificación visible; click con app abierta (enfoca + abre tarea) y cerrada (openWindow con `?task=`).
-- Hook/UI: estados unsupported (navegador sin PushManager), default, subscribed, denied; botón deshabilitado mientras `busy`.
-- Logout -> fila borrada; login con el otro usuario en el mismo teléfono -> nueva fila con su `user_id`.
-- Android real: app cerrada (swipe en recientes) y pantalla bloqueada recibe push; badge de campana se actualiza al volver (`push-received`).
-
-## 10. Riesgos y deuda
-- Cambio de usuario en el mismo dispositivo sin logout limpio: upsert por endpoint de otro `user_id` falla por RLS. Mitigado por borrado en logout; si persiste, RPC `security definer` para reasignar (fuera de alcance).
-- `badge` debe ser PNG monocromo con transparencia; con `icon-192.png` Android muestra un cuadrado. Deuda: crear `public/icons/badge-96.png` (diseño).
-- Deployment Protection de Vercel bloquearía el webhook en previews; usar URL de producción.
-- Webhook de Supabase es "fire and forget" (pg_net, sin reintentos); push perdido = solo queda la fila en `notifications`.
-- `addNotification` se llama desde el cliente; si falla, no hay push (comportamiento actual, no se cambia).
-- Rotación de endpoint sin abrir la app: `resyncPush` solo corre al abrir la app logueado.
-- `SUPABASE_SERVICE_ROLE_KEY` nunca con prefijo `NEXT_PUBLIC_` ni importado desde código cliente.
-- Deuda existente (solo anotar): `app/lib/app.js` es un prototipo legado con su propio `NotificationService` en memoria.
+## 9. Decisiones abiertas (valor por defecto entre paréntesis)
+- D1. ¿El % se redondea a entero antes de repartir, como en el ejemplo (55.000 / 45.000)? (Sí, `PERCENT_DECIMALS=0`; la alternativa exacta da 55.556 / 44.444.) ¿Mostrar decimales en el %? (No.)
+- D2. ¿Quién edita qué sueldo? (Ambos editan ambos y se registra `updated_by`; la alternativa es "cada uno el suyo", ver nota en el SQL.)
+- D3. ¿Guardar historial de sueldos? (No; `updated_at` basta.)
+- D4. ¿Redondear a pesos sin decimales? (Sí, CLP entero, y la suma de las partes es exactamente el monto.)
+- D5. ¿Notificar cambios de sueldo? (No, es un dato sensible.)

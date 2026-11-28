@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import type { Account, Expense, Notification, NotificationType, ShoppingItem, Task, User } from './types';
+import type { Account, Expense, Notification, NotificationType, SalaryState, ShoppingItem, Task, TaskComment, User } from './types';
 
 // --- Auth ---
 
@@ -145,13 +145,18 @@ const TASK_COLUMNS = 'id, title, description, author_id, done, date, photo_url';
 const TASK_LIMIT = 200;
 
 export async function getTasks(): Promise<Task[]> {
-  const { data, error } = await supabase
-    .from('tasks')
-    .select(TASK_COLUMNS)
-    .order('created_at', { ascending: false })
-    .limit(TASK_LIMIT);
-  if (error) throw error;
-  return data ?? [];
+  const run = (columns: string) =>
+    supabase.from('tasks').select(columns).order('created_at', { ascending: false }).limit(TASK_LIMIT);
+  // Conteo de comentarios embebido (una sola consulta). Si task_comments aun no existe (docs/comments-setup.md),
+  // se reintenta sin el embebido: la lista no se rompe y la UI simplemente no muestra contador.
+  const withCount = await run(`${TASK_COLUMNS}, task_comments(count)`);
+  if (!withCount.error) {
+    const rows = (withCount.data ?? []) as unknown as (Task & { task_comments?: { count: number }[] | null })[];
+    return rows.map(({ task_comments, ...task }) => ({ ...task, comment_count: Number(task_comments?.[0]?.count ?? 0) }));
+  }
+  const plain = await run(TASK_COLUMNS);
+  if (plain.error) throw plain.error;
+  return (plain.data ?? []) as unknown as Task[];
 }
 
 export async function addTask(params: {
@@ -189,9 +194,47 @@ export async function deleteTask(id: number): Promise<boolean> {
   return !error;
 }
 
+// --- Task comments ---
+
+export const COMMENT_MAX_LENGTH = 500;
+const COMMENT_LIMIT = 200;
+const COMMENT_COLUMNS = 'id, task_id, author_id, body, created_at';
+
+export async function getTaskComments(taskId: number): Promise<TaskComment[]> {
+  const { data, error } = await supabase
+    .from('task_comments')
+    .select(COMMENT_COLUMNS)
+    .eq('task_id', taskId)
+    .order('created_at', { ascending: true })
+    .order('id', { ascending: true })
+    .limit(COMMENT_LIMIT);
+  if (error) throw error;
+  return (data ?? []) as TaskComment[];
+}
+
+export async function addTaskComment(taskId: number, authorId: string, body: string): Promise<TaskComment> {
+  const text = body.trim();
+  if (text.length < 1 || text.length > COMMENT_MAX_LENGTH) {
+    throw new Error(`El comentario debe tener entre 1 y ${COMMENT_MAX_LENGTH} caracteres`);
+  }
+  const { data, error } = await supabase
+    .from('task_comments')
+    .insert({ task_id: taskId, author_id: authorId, body: text })
+    .select(COMMENT_COLUMNS)
+    .single();
+  if (error) throw error;
+  return data as TaskComment;
+}
+
+export async function deleteTaskComment(id: number): Promise<void> {
+  const { data, error } = await supabase.from('task_comments').delete().eq('id', id).select('id');
+  if (error) throw error;
+  if (!data || data.length === 0) throw new Error('No permitido o ya borrado');
+}
+
 // --- Notifications ---
 
-const NOTIFICATION_LIMIT = 30;
+const NOTIFICATION_LIMIT = 10;
 
 export async function getNotifications(recipientId: string): Promise<Notification[]> {
   const run = (columns: string) =>
@@ -265,6 +308,23 @@ export async function deleteNotificationsForTask(taskId: number) {
   await supabase.from('notifications').delete().eq('task_id', taskId);
 }
 
+/** Marca como leidos los avisos de comentarios de una tarea (al abrir su hilo). Devuelve cuantos cambio; nunca lanza. */
+export async function markCommentNotificationsRead(recipientId: string, taskId: number): Promise<number> {
+  try {
+    const { data, error } = await supabase
+      .from('notifications')
+      .update({ read: true })
+      .eq('recipient_id', recipientId)
+      .eq('task_id', taskId)
+      .eq('type', 'comment_created')
+      .eq('read', false)
+      .select('id');
+    return error ? 0 : (data?.length ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
 // --- Push ---
 
 export async function savePushSubscription(userId: string, sub: PushSubscriptionJSON, userAgent: string) {
@@ -336,4 +396,32 @@ export async function clearShoppingItems(scope: 'all' | 'bought' | 'pending') {
   } else {
     await supabase.from('shopping_items').delete().is('bought_by_id', null);
   }
+}
+
+// --- Salaries (Calculadora) ---
+
+export const SALARY_MAX = 999999999;
+
+export async function getSalaries(): Promise<SalaryState> {
+  const { data, error } = await supabase.from('salaries').select('user_id, amount');
+  if (error) {
+    // Tabla inexistente (PostgREST PGRST205 / Postgres 42P01): la vista muestra "aun no configurada".
+    if (error.code === 'PGRST205' || error.code === '42P01') return { available: false, byUser: {} };
+    throw error;
+  }
+  const byUser: Record<string, number> = {};
+  for (const row of data ?? []) byUser[row.user_id as string] = Number(row.amount);
+  return { available: true, byUser };
+}
+
+export async function saveSalaries(entries: { userId: string; amount: number }[], actorId: string): Promise<void> {
+  for (const e of entries) {
+    if (!Number.isInteger(e.amount) || e.amount < 0 || e.amount > SALARY_MAX) {
+      throw new Error(`El sueldo debe ser un entero entre 0 y ${SALARY_MAX}`);
+    }
+  }
+  const now = new Date().toISOString();
+  const rows = entries.map(e => ({ user_id: e.userId, amount: e.amount, updated_by: actorId, updated_at: now }));
+  const { error } = await supabase.from('salaries').upsert(rows, { onConflict: 'user_id' });
+  if (error) throw error;
 }

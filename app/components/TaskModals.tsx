@@ -2,12 +2,13 @@
 
 import Image from 'next/image';
 import { useState, useEffect, useRef } from 'react';
-import type { Task, User } from '../lib/types';
+import type { Task, TaskComment, User } from '../lib/types';
 import { Format } from '../lib/format';
 import { addTask, updateTask, deleteTask } from '../lib/services';
 import { photoErrorMessage } from '../lib/photos';
 import PhotoField, { type PhotoFieldRef } from './PhotoField';
 import ByLine from './ByLine';
+import TaskComments from './TaskComments';
 
 /* ---- TaskModal ---- */
 export function TaskModal({ taskId, tasks, user, allUsers, onSaved, onClose, showToast }: {
@@ -119,13 +120,17 @@ export function TaskModal({ taskId, tasks, user, allUsers, onSaved, onClose, sho
 }
 
 /* ---- TaskDetailModal ---- */
-export function TaskDetailModal({ taskId, tasks, allUsers, profilesLoading, onEdit, onDeleted, onClose, showToast }: {
+export function TaskDetailModal({ taskId, tasks, user, allUsers, profilesLoading, focusComments, onEdit, onDeleted, onCommentCreated, onClose, showToast }: {
   taskId: number | null;
   tasks: Task[];
+  user: User | null;
   allUsers: User[];
   profilesLoading: boolean;
+  /** Abierto desde un aviso de comentario: enfoca la caja de texto del hilo. */
+  focusComments: boolean;
   onEdit: (id: number) => void;
   onDeleted: (id: number) => void;
+  onCommentCreated: (task: Task, comment: TaskComment) => void;
   onClose: () => void;
   showToast: (msg: string) => void;
 }) {
@@ -201,6 +206,10 @@ export function TaskDetailModal({ taskId, tasks, allUsers, profilesLoading, onEd
                 <button className="btn btn-ghost" type="button" onClick={() => setConfirming(false)}>No, conservar</button>
                 <button className="btn" type="button" onClick={handleDelete}>Sí, borrar</button>
               </div>
+            )}
+            {user && (
+              <TaskComments key={task.id} taskId={task.id} user={user} allUsers={allUsers} autoFocus={focusComments}
+                onCreated={comment => onCommentCreated(task, comment)} showToast={showToast} />
             )}
           </>
         )}

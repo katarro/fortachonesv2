@@ -10,6 +10,8 @@ export interface PushPayload {
   /** Vista a abrir al tocar (el SW la usa con la ventana ya abierta). */
   route: 'nidito' | 'cuentas' | 'superduper';
   taskId: number | null;
+  /** 'comments' = al abrir la tarea enfoca la caja de comentarios. */
+  focus?: 'comments';
 }
 
 export class PushConfigError extends Error {}
@@ -46,7 +48,7 @@ export function buildPayload(authorName: string, title: string, taskId: number):
  * segun el tipo (nunca se confia en una URL enviada por el cliente).
  */
 export function buildTypedPayload(
-  type: 'task_done' | 'expense_created' | 'shopping_added',
+  type: 'task_done' | 'expense_created' | 'shopping_added' | 'comment_created',
   refId: string,
   taskId: number | null,
   body: string,
@@ -58,6 +60,12 @@ export function buildTypedPayload(
         title: 'Nidito de amor', body: text, route: 'nidito', taskId,
         url: taskId != null ? `/?task=${taskId}#nidito` : '/#nidito',
         tag: `task-${taskId ?? refId}`, // colapsa con "tarea creada" de la misma tarea
+      };
+    case 'comment_created':
+      return {
+        title: 'Nidito de amor', body: text, route: 'nidito', taskId, focus: 'comments',
+        url: taskId != null ? `/?task=${taskId}&focus=comments#nidito` : '/#nidito',
+        tag: `comments-${taskId ?? refId}`, // colapsa varios comentarios de la misma tarea; no pisa `task-<id>`
       };
     case 'expense_created':
       return { title: 'Cuentas', body: text, route: 'cuentas', taskId: null, url: '/#cuentas', tag: `expense-${refId}` };

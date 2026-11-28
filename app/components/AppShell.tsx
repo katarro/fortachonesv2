@@ -18,7 +18,7 @@ interface Props {
   notifKey: number;
   onNavigate: (r: Route) => void;
   onLogout: () => void;
-  onOpenTask: (taskId: number) => void;
+  onOpenTask: (taskId: number, focus?: 'comments' | null) => void;
   showToast: (msg: string) => void;
   children: React.ReactNode;
 }
@@ -28,6 +28,7 @@ const NOTIF_SECTION: Record<string, string> = {
   task_done: 'Nidito de amor',
   expense_created: 'Cuentas',
   shopping_added: 'Super duper',
+  comment_created: 'Nidito de amor',
 };
 
 export default function AppShell({ user, allUsers, route, notifKey, onNavigate, onLogout, onOpenTask, showToast, children }: Props) {
@@ -212,7 +213,7 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
   async function handleNotifClick(notif: Notification) {
     await markNotificationRead(notif.id);
     setNotifOpen(false);
-    if (notif.task_id) onOpenTask(notif.task_id);
+    if (notif.task_id) onOpenTask(notif.task_id, notif.type === 'comment_created' ? 'comments' : null);
     else if (notif.type === 'expense_created') onNavigate('cuentas');
     else if (notif.type === 'shopping_added') onNavigate('superduper');
     refreshNotifs();
@@ -307,7 +308,7 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
               )}
           </div>
           <nav className="drawer-nav" aria-label="Secciones">
-            {([['mantenedor','Mantenedor'],['historico','Histórico'],['cuentas','Cuentas'],['nidito','Nidito de amor'],['superduper','Super duper']] as [Route,string][]).map(([r,label]) => (
+            {([['calculadora','Calculadora'],['mantenedor','Mantenedor'],['historico','Histórico'],['cuentas','Cuentas'],['nidito','Nidito de amor'],['superduper','Super duper']] as [Route,string][]).map(([r,label]) => (
               <a key={r} href={`#${r}`} data-tab={r} aria-current={route === r ? 'page' : undefined}
                 onClick={() => onNavigate(r)}>
                 {label}

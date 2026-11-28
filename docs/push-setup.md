@@ -10,6 +10,7 @@ Push a la pareja ante eventos de la app: el cliente inserta en `notifications` (
 | `task_done` | Tarea marcada como comprada o reabierta (cambio de `done` al editar) | Nidito de amor · `/?task=<id>#nidito` | `task-<id>` (reemplaza al push de creación) |
 | `expense_created` | Alta de un gasto nuevo en Cuentas (monto, cuenta, quién) | Cuentas · `/#cuentas` | `expense-<id>` |
 | `shopping_added` | Ítem nuevo en Super duper | Super duper · `/#superduper` | `shopping` (varias altas seguidas = 1 notificación) |
+| `comment_created` | Comentario nuevo en una tarea (ver `docs/comments-setup.md`) | Nidito de amor · `/?task=<id>&focus=comments#nidito` (enfoca la caja de comentarios) | `comments-<taskId>` (varios comentarios de la misma tarea = 1 notificación) |
 
 No notifican (a propósito, para evitar ruido): editar texto/foto de una tarea, borrar tareas/gastos/ítems, actualizar un gasto existente, marcar/desmarcar compras en Super duper, limpiar la lista. Histórico y Mantenedor no emiten push: son de consulta/gestión y no hay un evento claramente útil para la pareja.
 

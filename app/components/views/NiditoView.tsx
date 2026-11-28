@@ -1,11 +1,11 @@
 'use client';
 
 import Image from 'next/image';
-import { memo, useState, useMemo, useCallback } from 'react';
+import { memo, useState, useMemo, useCallback, useEffect } from 'react';
 import dynamic from 'next/dynamic';
-import type { Task, User } from '../../lib/types';
+import type { Task, TaskComment, User } from '../../lib/types';
 import { useQueryClient } from '@tanstack/react-query';
-import { notifyPartner, deleteNotificationsForTask } from '../../lib/services';
+import { notifyPartner, deleteNotificationsForTask, markCommentNotificationsRead } from '../../lib/services';
 import { useTasks, setTasksCache } from '../../lib/queries';
 import { useEver } from '../../lib/hooks';
 import ByLine from '../ByLine';
@@ -20,12 +20,14 @@ interface Props {
   allUsers: User[];
   isActive: boolean;
   initialOpenTaskId: number | null;
+  /** 'comments' = abierto desde un aviso de comentario: el detalle enfoca la caja de texto. */
+  initialFocus: 'comments' | null;
   onTaskOpened: () => void;
   onNotifChange: () => void;
   showToast: (msg: string) => void;
 }
 
-function NiditoView({ user, allUsers, isActive, initialOpenTaskId, onTaskOpened, onNotifChange, showToast }: Props) {
+function NiditoView({ user, allUsers, isActive, initialOpenTaskId, initialFocus, onTaskOpened, onNotifChange, showToast }: Props) {
   const qc = useQueryClient();
   const tasksQuery = useTasks(isActive);
   const tasks = useMemo(() => tasksQuery.data ?? [], [tasksQuery.data]);
@@ -34,7 +36,9 @@ function NiditoView({ user, allUsers, isActive, initialOpenTaskId, onTaskOpened,
   const [pickedDetailId, setPickedDetailId] = useState<number | null>(null);
   // Abrir desde una notificacion: el detalle se deriva de la prop (sin efecto ni setState en cascada).
   const detailId = pickedDetailId ?? (isActive ? initialOpenTaskId : null);
+  const focusComments = pickedDetailId === null && initialFocus === 'comments';
   const profilesLoading = !user;
+  const userId = user?.id;
   const mountTaskModal = useEver(taskModalId !== null);
   const mountDetailModal = useEver(detailId !== null);
 
@@ -46,7 +50,7 @@ function NiditoView({ user, allUsers, isActive, initialOpenTaskId, onTaskOpened,
 
   const handleTaskSaved = useCallback(async (task: Task, isNew: boolean) => {
     const previous = isNew ? undefined : tasks.find(t => t.id === task.id);
-    setTasksCache(qc, old => (isNew ? [task, ...old] : old.map(t => (t.id === task.id ? task : t))));
+    setTasksCache(qc, old => (isNew ? [task, ...old] : old.map(t => (t.id === task.id ? { ...task, comment_count: t.comment_count } : t))));
     if (partner && user) {
       // Solo altas y cambios de estado (comprado/reabierto) avisan; editar texto o borrar no (evita spam).
       if (isNew) {
@@ -70,6 +74,22 @@ function NiditoView({ user, allUsers, isActive, initialOpenTaskId, onTaskOpened,
     await deleteNotificationsForTask(taskId);
     onNotifChange();
   }, [qc, onNotifChange]);
+
+  const handleCommentCreated = useCallback((task: Task, comment: TaskComment) => {
+    if (!partner || !user) return;
+    const oneLine = comment.body.replace(/\s+/g, ' ').trim();
+    const snippet = oneLine.length > 80 ? `${oneLine.slice(0, 80)}…` : oneLine;
+    void notifyPartner({
+      partnerId: partner.id, actorId: user.id, type: 'comment_created', refId: comment.id, taskId: task.id,
+      title: 'Nidito de amor', body: `${user.display_name} comentó en ${task.title}: ${snippet}`,
+    });
+  }, [partner, user]);
+
+  // Abrir el hilo marca como leidos sus avisos de comentarios.
+  useEffect(() => {
+    if (detailId === null || !userId) return;
+    void markCommentNotificationsRead(userId, detailId).then(changed => { if (changed > 0) onNotifChange(); });
+  }, [detailId, userId, onNotifChange]);
 
   const closeTaskModal = useCallback(() => setTaskModalId(null), []);
   const closeDetail = useCallback(() => { setPickedDetailId(null); onTaskOpened(); }, [onTaskOpened]);
@@ -108,7 +128,7 @@ function NiditoView({ user, allUsers, isActive, initialOpenTaskId, onTaskOpened,
               return (
                 <button key={task.id} className="bill" type="button"
                   data-state={task.done ? 'finished' : 'open'}
-                  aria-label={`Abrir ${task.title}${task.done ? ', ya comprado' : ''}`}
+                  aria-label={`Abrir ${task.title}${task.done ? ', ya comprado' : ''}${task.comment_count ? `, ${task.comment_count} ${task.comment_count === 1 ? 'comentario' : 'comentarios'}` : ''}`}
                   onClick={() => setPickedDetailId(task.id)}>
                   <span className="bill-media" data-user={!task.photo_url ? author?.username : undefined}>
                     {task.photo_url
@@ -123,6 +143,12 @@ function NiditoView({ user, allUsers, isActive, initialOpenTaskId, onTaskOpened,
                     <span className="bill-desc">{task.description}</span>
                     <span className="bill-by">
                       <ByLine prefix="Agregado por" author={author} loading={profilesLoading} date={task.date} />
+                      {!!task.comment_count && (
+                        <span className="bill-comments">
+                          <svg className="icon" aria-hidden="true"><use href="#i-comment" /></svg>
+                          {task.comment_count}
+                        </span>
+                      )}
                     </span>
                   </span>
                 </button>
@@ -147,10 +173,13 @@ function NiditoView({ user, allUsers, isActive, initialOpenTaskId, onTaskOpened,
         <TaskDetailModal
           taskId={detailId}
           tasks={tasks}
+          user={user}
           allUsers={allUsers}
           profilesLoading={profilesLoading}
+          focusComments={focusComments}
           onEdit={editFromDetail}
           onDeleted={handleTaskDeleted}
+          onCommentCreated={handleCommentCreated}
           onClose={closeDetail}
           showToast={showToast}
         />

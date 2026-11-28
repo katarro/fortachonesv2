@@ -34,6 +34,7 @@ export default function WarmUp({ enabled, onWarm }: { enabled: boolean; onWarm: 
       void import('./ExpenseDetailModal');
       void import('./TaskModals');
       void import('./ShopModals');
+      void import('./SalaryModal');
     });
   }, [enabled, fetching, qc, onWarm]);
 

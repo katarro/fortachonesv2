@@ -43,6 +43,9 @@ export default function IconSprite() {
       <symbol id="i-exit" viewBox="0 0 24 24">
         <path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5M15 8l4 4-4 4M19 12H9"/>
       </symbol>
+      <symbol id="i-comment" viewBox="0 0 24 24">
+        <path d="M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-9l-5 4v-4H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/>
+      </symbol>
       <symbol id="i-image" viewBox="0 0 24 24">
         <rect x="3" y="3" width="18" height="18" rx="2"/>
         <circle cx="8.5" cy="8.5" r="1.5"/>

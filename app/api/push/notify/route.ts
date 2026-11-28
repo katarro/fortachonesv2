@@ -1,8 +1,8 @@
 import { timingSafeEqual } from 'node:crypto';
 import { buildPayload, buildTypedPayload, getAdminClient, PushConfigError, sendToUser } from '../../../lib/push-server';
 
-type TypedNotificationType = 'task_done' | 'expense_created' | 'shopping_added';
-const TYPED = ['task_done', 'expense_created', 'shopping_added'] as const;
+type TypedNotificationType = 'task_done' | 'expense_created' | 'shopping_added' | 'comment_created';
+const TYPED = ['task_done', 'expense_created', 'shopping_added', 'comment_created'] as const;
 const isTyped = (t: unknown): t is TypedNotificationType => (TYPED as readonly unknown[]).includes(t);
 
 interface NotificationRecord {

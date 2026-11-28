@@ -370,6 +370,7 @@ dialog::backdrop { background: rgba(20,5,20,.72); }
 .sk-block.switch { width: 44px; height: 26px; border-radius: 999px; }
 @keyframes sk-shimmer { to { transform: translateX(100%); } }
 @media (prefers-reduced-motion: reduce) { .sk-block::after, .sk-line::after, .sk-pill::after { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .sk-block::after, .sk-line::after, .sk-pill::after { animation: none; } }
 
 /* Splash de carga inicial */
 .splash { display: grid; place-items: center; min-height: 100dvh; background: var(--bg); }
@@ -377,3 +378,35 @@ dialog::backdrop { background: rgba(20,5,20,.72); }
 .splash .brand svg { width: 1em; height: 1em; fill: currentColor; }
 @keyframes splash-pulse { 50% { opacity: .55; } }
 @media (prefers-reduced-motion: reduce) { .splash .brand { animation: none; } }
+
+/* ---------- Comentarios de tareas ---------- */
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.bill-comments { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; font-variant-numeric: tabular-nums; }
+.bill-comments .icon { width: 1em; height: 1em; }
+.comments { display: grid; gap: 12px; padding-top: 16px; border-top: 1px solid var(--line); min-width: 0; }
+.comments-empty { padding: 10px 8px; }
+.comments-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; color: var(--red); font-weight: 600; }
+.comment-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.comment { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: start; gap: 10px; }
+.comment[data-pending="true"] { opacity: .6; }
+.comment-main { min-width: 0; display: grid; gap: 2px; }
+.comment-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; font-size: .86rem; color: var(--muted); }
+.comment-head b { color: var(--ink); font-weight: 700; }
+.comment-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.comment-del { border-color: transparent; background: none; color: var(--muted); }
+.comment-del:hover { color: var(--red); }
+.comment-confirm { display: flex; align-items: center; gap: 6px; font-size: .86rem; font-weight: 600; }
+.comment-confirm .chip { min-height: 44px; min-width: 44px; padding-inline: 14px; }
+.comment-end { height: 0; list-style: none; }
+.composer { position: sticky; bottom: 0; display: grid; gap: 4px; padding-top: 10px; background: var(--surface); border-top: 1px solid var(--line); }
+.composer-row { display: flex; align-items: flex-end; gap: 8px; }
+.composer textarea { flex: 1; min-width: 0; min-height: 44px; max-height: 9rem; resize: none; font-size: 1rem; overflow-y: auto; }
+.composer-count { justify-self: end; font-size: .8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* ---------- Calculadora ---------- */
+.calc-salary-row { display: flex; align-items: flex-end; gap: 10px; }
+.calc-salary-row .field { flex: 1; }
+.calc-avatar { width: 64px; height: 64px; }
+.calc-row { justify-content: space-between; }
+.calc-row-end { margin-left: auto; color: var(--ink); font-variant-numeric: tabular-nums; }
+.calc-total { border-top: 1px solid var(--line); padding-top: 10px; font-weight: 700; }
