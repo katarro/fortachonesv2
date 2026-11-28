@@ -1,11 +1,20 @@
 import { timingSafeEqual } from 'node:crypto';
-import { buildPayload, getAdminClient, PushConfigError, sendToUser } from '../../../lib/push-server';
+import { buildPayload, buildTypedPayload, getAdminClient, PushConfigError, sendToUser } from '../../../lib/push-server';
+
+type TypedNotificationType = 'task_done' | 'expense_created' | 'shopping_added';
+const TYPED = ['task_done', 'expense_created', 'shopping_added'] as const;
+const isTyped = (t: unknown): t is TypedNotificationType => (TYPED as readonly unknown[]).includes(t);
 
 interface NotificationRecord {
   id: number;
   recipient_id: string;
-  task_id: number;
+  /** null en tipos que no son de tarea. */
+  task_id: number | null;
   read: boolean;
+  /** null/ausente o 'task_created' = comportamiento original (tarea creada). */
+  type?: string | null;
+  ref_id?: string | null;
+  payload?: { title?: string; body?: string; actor_id?: string } | null;
 }
 
 interface WebhookBody {
@@ -20,10 +29,19 @@ function isWebhookBody(value: unknown): value is WebhookBody {
   if (typeof v.type !== 'string') return false;
   if (v.type !== 'INSERT') return true; // se ignora mas adelante (skipped: not_insert)
   const r = v.record as Record<string, unknown> | null | undefined;
+  if (typeof r !== 'object' || r === null) return false;
+  if (typeof r.recipient_id !== 'string' || r.recipient_id.length === 0) return false;
+  const type = r.type ?? null;
+  if (type === null || type === 'task_created') {
+    return typeof r.task_id === 'number' && Number.isFinite(r.task_id);
+  }
+  if (typeof type !== 'string') return false;
+  if (!isTyped(type)) return true; // tipo desconocido: se ignora (skipped: unknown_type)
+  const p = r.payload as Record<string, unknown> | null | undefined;
   return (
-    typeof r === 'object' && r !== null &&
-    typeof r.recipient_id === 'string' && r.recipient_id.length > 0 &&
-    typeof r.task_id === 'number' && Number.isFinite(r.task_id)
+    typeof p === 'object' && p !== null &&
+    typeof p.body === 'string' && p.body.length > 0 &&
+    typeof p.actor_id === 'string' && p.actor_id.length > 0
   );
 }
 
@@ -55,26 +73,38 @@ export async function POST(request: Request) {
       return Response.json({ skipped: 'not_insert' });
     }
 
-    const { recipient_id: recipientId, task_id: taskId } = body.record;
+    const record = body.record;
+    const recipientId = record.recipient_id;
     const db = getAdminClient();
+    let payload;
 
-    const { data: task, error: taskError } = await db
-      .from('tasks')
-      .select('title, author_id')
-      .eq('id', taskId)
-      .maybeSingle();
-    if (taskError) throw taskError;
-    if (!task) return Response.json({ error: 'Tarea no encontrada' }, { status: 404 });
-    if (task.author_id === recipientId) return Response.json({ skipped: 'self' });
+    if (!record.type || record.type === 'task_created') {
+      const taskId = record.task_id as number;
+      const { data: task, error: taskError } = await db
+        .from('tasks')
+        .select('title, author_id')
+        .eq('id', taskId)
+        .maybeSingle();
+      if (taskError) throw taskError;
+      if (!task) return Response.json({ error: 'Tarea no encontrada' }, { status: 404 });
+      if (task.author_id === recipientId) return Response.json({ skipped: 'self' });
 
-    const { data: author, error: authorError } = await db
-      .from('profiles')
-      .select('display_name')
-      .eq('id', task.author_id)
-      .maybeSingle();
-    if (authorError) throw authorError;
+      const { data: author, error: authorError } = await db
+        .from('profiles')
+        .select('display_name')
+        .eq('id', task.author_id)
+        .maybeSingle();
+      if (authorError) throw authorError;
+      payload = buildPayload(author?.display_name ?? 'Tu pareja', task.title, taskId);
+    } else if (isTyped(record.type)) {
+      // El texto ya viene resuelto en el payload de la fila: no depende de task_id ni de otra tabla.
+      if (record.payload?.actor_id === recipientId) return Response.json({ skipped: 'self' });
+      payload = buildTypedPayload(record.type, String(record.ref_id ?? record.id), record.task_id ?? null, record.payload?.body ?? '');
+    } else {
+      return Response.json({ skipped: 'unknown_type' });
+    }
 
-    const result = await sendToUser(db, recipientId, buildPayload(author?.display_name ?? 'Tu pareja', task.title, taskId));
+    const result = await sendToUser(db, recipientId, payload);
     if (result.total === 0) return Response.json({ skipped: 'no_subscriptions' });
     return Response.json({ sent: result.sent, removed: result.removed, failed: result.failed });
   } catch (err) {

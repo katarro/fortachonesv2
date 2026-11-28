@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import type { Account, Expense, Notification, ShoppingItem, Task, User } from './types';
+import type { Account, Expense, Notification, NotificationType, ShoppingItem, Task, User } from './types';
 
 // --- Auth ---
 
@@ -194,14 +194,18 @@ export async function deleteTask(id: number): Promise<boolean> {
 const NOTIFICATION_LIMIT = 30;
 
 export async function getNotifications(recipientId: string): Promise<Notification[]> {
-  const { data, error } = await supabase
-    .from('notifications')
-    .select('id, recipient_id, task_id, read, tasks(title, date, author_id)')
-    .eq('recipient_id', recipientId)
-    .order('created_at', { ascending: false })
-    .limit(NOTIFICATION_LIMIT);
-  if (error) throw error;
-  return (data ?? []) as unknown as Notification[];
+  const run = (columns: string) =>
+    supabase
+      .from('notifications')
+      .select(columns)
+      .eq('recipient_id', recipientId)
+      .order('created_at', { ascending: false })
+      .limit(NOTIFICATION_LIMIT);
+  let res = await run('id, recipient_id, task_id, read, type, ref_id, payload, created_at, tasks(title, date, author_id)');
+  // Migracion de docs/push-setup.md aun sin aplicar: se usa el esquema antiguo.
+  if (res.error) res = await run('id, recipient_id, task_id, read, tasks(title, date, author_id)');
+  if (res.error) throw res.error;
+  return (res.data ?? []) as unknown as Notification[];
 }
 
 export async function getUnreadNotificationCount(recipientId: string): Promise<number> {
@@ -214,8 +218,39 @@ export async function getUnreadNotificationCount(recipientId: string): Promise<n
   return count ?? 0;
 }
 
-export async function addNotification(recipientId: string, taskId: number) {
-  await supabase.from('notifications').insert({ recipient_id: recipientId, task_id: taskId, read: false });
+export interface NotifyPartnerInput {
+  partnerId: string;
+  actorId: string;
+  type: NotificationType;
+  /** Id de la entidad (tarea, gasto, compra). */
+  refId: number | string;
+  /** Solo para tipos de tarea: habilita abrir la tarea y limpiar al borrarla. */
+  taskId?: number;
+  title: string;
+  body: string;
+}
+
+/**
+ * Inserta una notificacion para la pareja; el Database Webhook se encarga del push.
+ * Nunca lanza ni bloquea: un fallo de notificacion no debe afectar al guardado.
+ */
+export async function notifyPartner(input: NotifyPartnerInput): Promise<void> {
+  try {
+    const { error } = await supabase.from('notifications').insert({
+      recipient_id: input.partnerId,
+      task_id: input.taskId ?? null,
+      read: false,
+      type: input.type,
+      ref_id: String(input.refId),
+      payload: { title: input.title, body: input.body, actor_id: input.actorId },
+    });
+    // Migracion pendiente: la tarea creada sigue notificando con el esquema antiguo.
+    if (error && input.type === 'task_created' && input.taskId != null) {
+      await supabase.from('notifications').insert({ recipient_id: input.partnerId, task_id: input.taskId, read: false });
+    }
+  } catch {
+    // silencioso
+  }
 }
 
 export async function markNotificationRead(id: number) {

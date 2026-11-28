@@ -7,7 +7,9 @@ export interface PushPayload {
   body: string;
   url: string;
   tag: string;
-  taskId: number;
+  /** Vista a abrir al tocar (el SW la usa con la ventana ya abierta). */
+  route: 'nidito' | 'cuentas' | 'superduper';
+  taskId: number | null;
 }
 
 export class PushConfigError extends Error {}
@@ -25,14 +27,44 @@ export function getAdminClient(): SupabaseClient {
   });
 }
 
+const MAX_BODY = 200;
+
+/** Push de tarea creada (filas antiguas, type null): el texto se arma desde la tarea. */
 export function buildPayload(authorName: string, title: string, taskId: number): PushPayload {
   return {
     title: 'Nidito de amor',
     body: `${authorName} agregó ${title}`,
     url: `/?task=${taskId}#nidito`,
     tag: `task-${taskId}`,
+    route: 'nidito',
     taskId,
   };
+}
+
+/**
+ * Push para tipos nuevos: el cuerpo viene del payload de la fila; el titulo, la URL y el tag los decide el servidor
+ * segun el tipo (nunca se confia en una URL enviada por el cliente).
+ */
+export function buildTypedPayload(
+  type: 'task_done' | 'expense_created' | 'shopping_added',
+  refId: string,
+  taskId: number | null,
+  body: string,
+): PushPayload {
+  const text = body.slice(0, MAX_BODY);
+  switch (type) {
+    case 'task_done':
+      return {
+        title: 'Nidito de amor', body: text, route: 'nidito', taskId,
+        url: taskId != null ? `/?task=${taskId}#nidito` : '/#nidito',
+        tag: `task-${taskId ?? refId}`, // colapsa con "tarea creada" de la misma tarea
+      };
+    case 'expense_created':
+      return { title: 'Cuentas', body: text, route: 'cuentas', taskId: null, url: '/#cuentas', tag: `expense-${refId}` };
+    case 'shopping_added':
+      // Tag unico: varias altas seguidas se reemplazan en una sola notificacion.
+      return { title: 'Super duper', body: text, route: 'superduper', taskId: null, url: '/#superduper', tag: 'shopping' };
+  }
 }
 
 export interface SendResult {

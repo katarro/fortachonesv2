@@ -8,6 +8,7 @@ import { Format } from '../../lib/format';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAccounts, useExpenses, upsertExpenseInCache, removeExpenseFromCache } from '../../lib/queries';
 import { useEver } from '../../lib/hooks';
+import { notifyPartner } from '../../lib/services';
 import ByLine from '../ByLine';
 import { BillGridSkeleton } from '../Skeletons';
 
@@ -56,9 +57,18 @@ function CuentasView({ user, allUsers, isActive, showToast }: Props) {
     const amount = saved ? `: ${Format.money(Number(saved.amount))}` : '';
     showToast(`${acc?.name ?? ''}${amount} guardado`);
     setModal(null);
+    // Solo el alta de un gasto avisa; actualizar uno existente no.
+    const partner = user ? allUsers.find(u => u.id !== user.id) : undefined;
+    if (saved && user && partner && !expenses.some(e => e.id === saved.id)) {
+      void notifyPartner({
+        partnerId: partner.id, actorId: user.id, type: 'expense_created', refId: saved.id,
+        title: 'Cuentas',
+        body: `${user.display_name} registró ${acc?.name ?? 'una cuenta'}: ${Format.money(Number(saved.amount))}`,
+      });
+    }
     if (saved) upsertExpenseInCache(qc, saved);
     else qc.invalidateQueries({ queryKey: ['expenses'] });
-  }, [accounts, modal, showToast, qc]);
+  }, [accounts, expenses, modal, user, allUsers, showToast, qc]);
 
   const handleDeleted = useCallback((id: number) => {
     const acc = accounts.find(a => a.id === modal?.accountId);

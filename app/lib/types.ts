@@ -31,12 +31,25 @@ export interface Task {
   photo_url: string | null;
 }
 
+export type NotificationType = 'task_created' | 'task_done' | 'expense_created' | 'shopping_added';
+
+export interface NotificationPayload {
+  title: string;
+  body: string;
+  actor_id: string;
+}
+
 export interface Notification {
   id: number;
   recipient_id: string;
-  task_id: number;
+  task_id: number | null;
   read: boolean;
-  tasks?: { title: string; date: string; author_id: string };
+  /** null/undefined = fila antigua (tarea creada). */
+  type?: NotificationType | null;
+  ref_id?: string | null;
+  payload?: NotificationPayload | null;
+  created_at?: string;
+  tasks?: { title: string; date: string; author_id: string } | null;
 }
 
 export interface ShoppingItem {

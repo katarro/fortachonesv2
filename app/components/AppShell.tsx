@@ -23,6 +23,13 @@ interface Props {
   children: React.ReactNode;
 }
 
+const NOTIF_SECTION: Record<string, string> = {
+  task_created: 'Nidito de amor',
+  task_done: 'Nidito de amor',
+  expense_created: 'Cuentas',
+  shopping_added: 'Super duper',
+};
+
 export default function AppShell({ user, allUsers, route, notifKey, onNavigate, onLogout, onOpenTask, showToast, children }: Props) {
   const [goodbyeOpen, setGoodbyeOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -206,6 +213,8 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
     await markNotificationRead(notif.id);
     setNotifOpen(false);
     if (notif.task_id) onOpenTask(notif.task_id);
+    else if (notif.type === 'expense_created') onNavigate('cuentas');
+    else if (notif.type === 'shopping_added') onNavigate('superduper');
     refreshNotifs();
   }
 
@@ -348,7 +357,10 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
             {notifications.length === 0
               ? <li className="empty">{notifsQuery.isPending ? 'Cargando…' : 'Sin notificaciones por ahora.'}</li>
               : notifications.map(n => {
-                  const actor = allUsers.find(u => u.id === n.tasks?.author_id);
+                  const isLegacy = !n.type || n.type === 'task_created';
+                  const actor = allUsers.find(u => u.id === (isLegacy ? n.tasks?.author_id : n.payload?.actor_id));
+                  const section = NOTIF_SECTION[n.type ?? 'task_created'] ?? 'Notificación';
+                  const day = isLegacy ? n.tasks?.date : n.created_at?.slice(0, 10);
                   return (
                     <li key={n.id}>
                       <button className="notif-item" type="button" data-unread={!n.read}
@@ -359,8 +371,10 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
                           </svg>
                         )}
                         <span>
-                          <span className="notif-text">{actor?.display_name} agregó {n.tasks?.title}</span>
-                          <span className="notif-meta">Nidito de amor · {n.tasks?.date ? Format.dayMonth(n.tasks.date) : ''}</span>
+                          <span className="notif-text">
+                            {isLegacy ? `${actor?.display_name} agregó ${n.tasks?.title}` : n.payload?.body}
+                          </span>
+                          <span className="notif-meta">{section} · {day ? Format.dayMonth(day) : ''}</span>
                         </span>
                         {!n.read && <span className="notif-dot" title="Sin leer" />}
                       </button>

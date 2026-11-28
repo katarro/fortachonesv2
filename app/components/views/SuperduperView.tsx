@@ -4,7 +4,7 @@ import { memo, useState, useRef, useMemo } from 'react';
 import dynamic from 'next/dynamic';
 import type { User } from '../../lib/types';
 import { useQueryClient } from '@tanstack/react-query';
-import { addShoppingItem, toggleShoppingItem } from '../../lib/services';
+import { addShoppingItem, toggleShoppingItem, notifyPartner } from '../../lib/services';
 import { keys, useShoppingItems, setShoppingCache } from '../../lib/queries';
 import { ShopListSkeleton } from '../Skeletons';
 import type { EditChange } from '../ShopModals';
@@ -37,6 +37,13 @@ function SuperduperView({ user, allUsers, isActive, showToast }: Props) {
     if (addInputRef.current) addInputRef.current.value = '';
     addInputRef.current?.focus();
     const added = await addShoppingItem(text);
+    const partner = user ? allUsers.find(u => u.id !== user.id) : undefined;
+    if (added && user && partner) {
+      void notifyPartner({
+        partnerId: partner.id, actorId: user.id, type: 'shopping_added', refId: added.id,
+        title: 'Super duper', body: `${user.display_name} agregó ${added.text}`,
+      });
+    }
     if (added) setShoppingCache(qc, old => (old.some(i => i.id === added.id) ? old : [...old, added])); // Realtime puede haberlo insertado antes
     else qc.invalidateQueries({ queryKey: keys.shopping });
   }

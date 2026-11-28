@@ -108,8 +108,9 @@ export default function FortachonesApp() {
     registerServiceWorker();
     if (!('serviceWorker' in navigator)) return;
     const onMessage = (e: MessageEvent) => {
-      const data = e.data as { type?: string; taskId?: number } | null;
+      const data = e.data as { type?: string; taskId?: number; route?: string } | null;
       if (data?.type === 'open-task' && typeof data.taskId === 'number') handleOpenTask(data.taskId);
+      else if (data?.type === 'navigate' && ROUTES.includes(data.route as Route)) navigateTo(data.route as Route);
       else if (data?.type === 'push-received') setNotifKey(k => k + 1);
     };
     navigator.serviceWorker.addEventListener('message', onMessage);
@@ -127,7 +128,7 @@ export default function FortachonesApp() {
     window.history.replaceState(null, '', '/#nidito');
   }, [hasUser, handleOpenTask]);
 
-  const handleTaskOpened =useCallback(() => setOpenTaskId(null), []);
+  const handleTaskOpened = useCallback(() => setOpenTaskId(null), []);
   const handleNotifChange = useCallback(() => setNotifKey(k => k + 1), []);
   const handleWarm = useCallback(() => setWarm(true), []);
   useShoppingRealtime(!!user);

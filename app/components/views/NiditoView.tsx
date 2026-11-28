@@ -5,7 +5,7 @@ import { memo, useState, useMemo, useCallback } from 'react';
 import dynamic from 'next/dynamic';
 import type { Task, User } from '../../lib/types';
 import { useQueryClient } from '@tanstack/react-query';
-import { addNotification, deleteNotificationsForTask } from '../../lib/services';
+import { notifyPartner, deleteNotificationsForTask } from '../../lib/services';
 import { useTasks, setTasksCache } from '../../lib/queries';
 import { useEver } from '../../lib/hooks';
 import ByLine from '../ByLine';
@@ -45,10 +45,25 @@ function NiditoView({ user, allUsers, isActive, initialOpenTaskId, onTaskOpened,
   const done = tasks.length - pending;
 
   const handleTaskSaved = useCallback(async (task: Task, isNew: boolean) => {
+    const previous = isNew ? undefined : tasks.find(t => t.id === task.id);
     setTasksCache(qc, old => (isNew ? [task, ...old] : old.map(t => (t.id === task.id ? task : t))));
-    if (isNew && partner) await addNotification(partner.id, task.id);
+    if (partner && user) {
+      // Solo altas y cambios de estado (comprado/reabierto) avisan; editar texto o borrar no (evita spam).
+      if (isNew) {
+        void notifyPartner({
+          partnerId: partner.id, actorId: user.id, type: 'task_created', refId: task.id, taskId: task.id,
+          title: 'Nidito de amor', body: `${user.display_name} agregó ${task.title}`,
+        });
+      } else if (previous && previous.done !== task.done) {
+        void notifyPartner({
+          partnerId: partner.id, actorId: user.id, type: 'task_done', refId: task.id, taskId: task.id,
+          title: 'Nidito de amor',
+          body: task.done ? `${user.display_name} compró ${task.title}` : `${user.display_name} volvió a poner por comprar ${task.title}`,
+        });
+      }
+    }
     if (isNew) onNotifChange();
-  }, [qc, partner, onNotifChange]);
+  }, [qc, partner, user, tasks, onNotifChange]);
 
   const handleTaskDeleted = useCallback(async (taskId: number) => {
     setTasksCache(qc, old => old.filter(t => t.id !== taskId));

@@ -17,7 +17,7 @@ self.addEventListener('push', event => {
     badge: '/icons/icon-192.png',
     tag: data.tag || 'fortachones',
     renotify: true,
-    data: { url: data.url || '/', taskId: data.taskId ?? null },
+    data: { url: data.url || '/', taskId: data.taskId ?? null, route: data.route ?? null },
   };
   event.waitUntil((async () => {
     await self.registration.showNotification(title, options);
@@ -28,13 +28,14 @@ self.addEventListener('push', event => {
 
 self.addEventListener('notificationclick', event => {
   event.notification.close();
-  const { url, taskId } = event.notification.data || {};
+  const { url, taskId, route } = event.notification.data || {};
   event.waitUntil((async () => {
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const existing = clients.find(c => new URL(c.url).origin === self.location.origin);
     if (existing) {
       await existing.focus();
       if (taskId != null) existing.postMessage({ type: 'open-task', taskId });
+      else if (route) existing.postMessage({ type: 'navigate', route });
       return;
     }
     await self.clients.openWindow(url || '/');
