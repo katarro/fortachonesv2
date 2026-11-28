@@ -313,6 +313,7 @@ main.inner { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; pa
 .drawer-foot { margin-top: auto; display: grid; gap: 4px; padding-top: 12px; border-top: 1px solid var(--line); }
 .drawer-action { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 46px; padding: 10px 16px; border: 0; border-radius: 12px; background: none; color: var(--ink); font-weight: 600; text-align: left; }
 .drawer-action:hover { background: var(--surface-2); }
+.drawer-action:disabled { opacity: .6; cursor: default; }
 .drawer-nav { display: grid; gap: 4px; }
 .drawer-nav a { padding: 12px 16px; border-radius: 12px; color: var(--ink); text-decoration: none; font-weight: 600; }
 .drawer-nav a:hover { background: var(--surface-2); }

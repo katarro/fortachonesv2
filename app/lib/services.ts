@@ -230,6 +230,24 @@ export async function deleteNotificationsForTask(taskId: number) {
   await supabase.from('notifications').delete().eq('task_id', taskId);
 }
 
+// --- Push ---
+
+export async function savePushSubscription(userId: string, sub: PushSubscriptionJSON, userAgent: string) {
+  const p256dh = sub.keys?.p256dh;
+  const auth = sub.keys?.auth;
+  if (!sub.endpoint || !p256dh || !auth) throw new Error('Suscripcion push invalida');
+  const { error } = await supabase.from('push_subscriptions').upsert(
+    { user_id: userId, endpoint: sub.endpoint, p256dh, auth, user_agent: userAgent, updated_at: new Date().toISOString() },
+    { onConflict: 'endpoint' },
+  );
+  if (error) throw error;
+}
+
+export async function deletePushSubscription(endpoint: string) {
+  const { error } = await supabase.from('push_subscriptions').delete().eq('endpoint', endpoint);
+  if (error) throw error;
+}
+
 // --- Shopping ---
 
 export async function getShoppingItems(): Promise<ShoppingItem[]> {

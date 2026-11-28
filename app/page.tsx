@@ -7,6 +7,7 @@ import type { User } from './lib/types';
 import { type Route, ROUTES } from './lib/types';
 import { Format } from './lib/format';
 import { restoreSession, getAllProfiles, signOut } from './lib/services';
+import { registerServiceWorker, unsubscribePush } from './lib/push';
 import { readStoredSession, subscribeNone, type StoredSession } from './lib/session';
 import { getRoute, getServerRoute, navigateTo, subscribeRoute } from './lib/route-store';
 import { useToast } from './components/Toast';
@@ -88,6 +89,8 @@ export default function FortachonesApp() {
   const navigate = useCallback((r: Route) => navigateTo(r), []);
 
   const handleLogout = useCallback(async () => {
+    // La baja de la suscripcion necesita la sesion activa (RLS): va antes de signOut. Errores ignorados.
+    await unsubscribePush().catch(() => undefined);
     await signOut();
     setUser(null);
     setAllUsers([]);
@@ -100,7 +103,31 @@ export default function FortachonesApp() {
     setOpenTaskId(taskId);
   }, []);
 
-  const handleTaskOpened = useCallback(() => setOpenTaskId(null), []);
+  // Service worker de push + mensajes del SW (abrir tarea / refrescar campana).
+  useEffect(() => {
+    registerServiceWorker();
+    if (!('serviceWorker' in navigator)) return;
+    const onMessage = (e: MessageEvent) => {
+      const data = e.data as { type?: string; taskId?: number } | null;
+      if (data?.type === 'open-task' && typeof data.taskId === 'number') handleOpenTask(data.taskId);
+      else if (data?.type === 'push-received') setNotifKey(k => k + 1);
+    };
+    navigator.serviceWorker.addEventListener('message', onMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage);
+  }, [handleOpenTask]);
+
+  // Deep link ?task=<id> (notificacion tocada con la app cerrada).
+  const hasUser = !!user;
+  useEffect(() => {
+    if (!hasUser) return;
+    const raw = new URLSearchParams(window.location.search).get('task');
+    if (raw === null) return;
+    const id = Number(raw);
+    if (Number.isInteger(id) && id > 0) queueMicrotask(() => handleOpenTask(id));
+    window.history.replaceState(null, '', '/#nidito');
+  }, [hasUser, handleOpenTask]);
+
+  const handleTaskOpened =useCallback(() => setOpenTaskId(null), []);
   const handleNotifChange = useCallback(() => setNotifKey(k => k + 1), []);
   const handleWarm = useCallback(() => setWarm(true), []);
   useShoppingRealtime(!!user);

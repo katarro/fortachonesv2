@@ -8,6 +8,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getNotifications, getUnreadNotificationCount, markNotificationRead, markAllNotificationsRead } from '../lib/services';
 import { keys } from '../lib/queries';
 import { getIsDark, getServerIsDark, subscribeTheme, toggleTheme } from '../lib/theme';
+import { usePush } from '../lib/use-push';
 
 interface Props {
   /** null mientras la sesion/perfiles cargan: el shell se pinta igual con placeholders. */
@@ -26,6 +27,7 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
   const [goodbyeOpen, setGoodbyeOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const isDark = useSyncExternalStore(subscribeTheme, getIsDark, getServerIsDark);
+  const push = usePush(user);
   const viewsRef = useRef<HTMLDivElement>(null);
   const routeRef = useRef(route);
   const notifDialogRef = useRef<HTMLDialogElement>(null);
@@ -213,6 +215,14 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
     refreshNotifs();
   }
 
+  async function handlePushToggle() {
+    if (push.state === 'subscribed') {
+      showToast((await push.disable()) ? 'Notificaciones desactivadas' : 'No se pudo desactivar las notificaciones');
+    } else {
+      showToast((await push.enable()) ? 'Notificaciones activadas' : 'No se pudo activar las notificaciones');
+    }
+  }
+
   const partner = user ? allUsers.find(u => u.id !== user.id) : undefined;
   const bellLabel = unreadCount === 1 ? 'Notificaciones, 1 sin leer' : `Notificaciones, ${unreadCount} sin leer`;
 
@@ -299,6 +309,21 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
               <svg className="icon" aria-hidden="true"><use href={isDark ? '#i-sun' : '#i-moon'}/></svg>
               {isDark ? 'Modo claro' : 'Modo oscuro'}
             </button>
+            {user && push.state !== 'unsupported' && (
+              push.state === 'denied'
+                ? (
+                  <button className="drawer-action" type="button" disabled>
+                    <svg className="icon" aria-hidden="true"><use href="#i-bell"/></svg>
+                    Bloqueadas: habilítalas en Ajustes de Android
+                  </button>
+                )
+                : (
+                  <button className="drawer-action" type="button" disabled={push.busy} onClick={handlePushToggle}>
+                    <svg className="icon" aria-hidden="true"><use href="#i-bell"/></svg>
+                    {push.state === 'subscribed' ? 'Desactivar notificaciones' : 'Activar notificaciones'}
+                  </button>
+                )
+            )}
             <button className="drawer-action" type="button" id="logout-btn"
               onClick={() => setGoodbyeOpen(true)}>
               <svg className="icon"><use href="#i-exit"/></svg>
