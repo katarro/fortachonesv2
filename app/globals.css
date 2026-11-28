@@ -445,6 +445,18 @@ main.inner.race { gap: 12px; padding-block: 14px 24px; overscroll-behavior: none
 .race-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
 .race-detail { color: var(--muted); font-variant-numeric: tabular-nums; }
 .race-winner { width: 96px; height: 96px; }
+.race-sad { width: 96px; }
+.race-faces { display: flex; align-items: flex-end; justify-content: center; gap: 24px; }
+.race-face { display: grid; justify-items: center; gap: 6px; font-weight: 600; }
+.race-face[data-outcome="lose"] { color: var(--red); }
+.race-target { display: grid; gap: 10px; width: 100%; max-width: 320px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.race-target legend { padding: 0; margin-bottom: 6px; font-weight: 600; }
+.race-target:disabled { opacity: .55; }
+.race-target-row { display: grid; grid-template-columns: 52px 1fr 52px; gap: 8px; align-items: center; }
+.race-step { min-height: 48px; font-size: 1.4rem; line-height: 1; padding: 0; }
+.race-target-input { min-height: 48px; text-align: center; font-size: 1.3rem; font-variant-numeric: tabular-nums; }
+.race-target-quick { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.race-target-quick .chip { min-height: 44px; min-width: 56px; }
 .race-choice { width: 100%; max-width: 320px; }
 @media (prefers-reduced-motion: reduce) {
   .race-fill, .race-pad { transition: none; }

@@ -5,13 +5,14 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase } from './supabase';
 import { bestOffset, offsetFromSample, toLocalTime, type ClockSample } from './clock-sync';
 import {
-  COUNTDOWN_MS, LEAD_MS, MAX_MS, SEND_EVERY_MS, TARGET,
-  initialState, pickHost, reducer,
+  COUNTDOWN_MS, LEAD_MS, SEND_EVERY_MS, DEFAULT_TARGET,
+  clampTarget, initialState, pickHost, reducer, targetLocked,
   type AbortReason, type GameEvent, type GameState,
 } from './tap-race';
 import type { User } from './types';
 
 const CHANNEL = 'game:juego-1';
+const TARGET_KEY = 'fortachones-meta-toques';
 const PINGS = 5;
 const PING_EVERY_MS = 150;
 const FINAL_EVERY_MS = 400;
@@ -22,11 +23,23 @@ const RETRY_MS = 4000;
 const isActive = (p: GameState['phase']) => p === 'countdown' || p === 'playing' || p === 'finishing';
 const isReason = (r: unknown): r is AbortReason => r === 'peer_left' || r === 'hidden' || r === 'timeout';
 const isNum = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
+function readTarget(): number {
+  try {
+    const raw = localStorage.getItem(TARGET_KEY);
+    return raw === null ? DEFAULT_TARGET : clampTarget(Number(raw));
+  } catch {
+    return DEFAULT_TARGET;
+  }
+}
+function saveTarget(n: number) {
+  try { localStorage.setItem(TARGET_KEY, String(n)); } catch { /* sin almacenamiento */ }
+}
 const newGameId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
 
 interface Actions {
   tap: () => void;
   setReady: (ready: boolean) => void;
+  setTarget: (value: number) => void;
   rematch: () => void;
   leave: () => void;
 }
@@ -34,8 +47,6 @@ interface Actions {
 interface View {
   /** 3, 2, 1 en la cuenta; 0 = "Ya" (primer instante de la ronda); null = no aplica. */
   countdown: number | null;
-  /** Segundos que faltan del tope de la ronda (solo jugando). */
-  timeLeft: number | null;
 }
 
 export interface TapRaceApi extends View {
@@ -44,6 +55,8 @@ export interface TapRaceApi extends View {
   clockReady: boolean;
   tap: () => void;
   setReady: (ready: boolean) => void;
+  /** Cambia la meta en el lobby (se ignora si alguien ya pulso "Listo"). */
+  setTarget: (value: number) => void;
   rematch: () => void;
   leave: () => void;
 }
@@ -57,13 +70,13 @@ export function useTapRace(user: User, partner: User): TapRaceApi {
   const peerId = partner.id;
   const meName = user.display_name;
   const isHost = pickHost([meId, peerId]) === meId;
-  const [state, setState] = useState<GameState>(() => initialState(meId, peerId));
-  const [view, setView] = useState<View>({ countdown: null, timeLeft: null });
+  const [state, setState] = useState<GameState>(() => initialState(meId, peerId, readTarget()));
+  const [view, setView] = useState<View>({ countdown: null });
   const [clockReady, setClockReady] = useState(isHost);
   const actionsRef = useRef<Actions | null>(null);
 
   useEffect(() => {
-    let cur = initialState(meId, peerId);
+    let cur = initialState(meId, peerId, readTarget());
     let disposed = false;
     let connected = false;
     let channel: RealtimeChannel | null = null;
@@ -103,20 +116,15 @@ export function useTapRace(user: User, partner: User): TapRaceApi {
       }).catch(() => undefined);
     };
 
-    // ---- Vista (cuenta atras / tiempo restante) ----
+    // ---- Vista (cuenta atras) ----
     const updateView = (now: number) => {
       let countdown: number | null = null;
-      let timeLeft: number | null = null;
       const start = cur.startAtLocal;
       if (start !== null) {
         if (cur.phase === 'countdown') countdown = Math.min(3, Math.max(1, Math.ceil((start - now) / 1000)));
-        else if (cur.phase === 'playing') {
-          const elapsed = now - start;
-          if (elapsed < 600) countdown = 0;
-          timeLeft = Math.max(0, Math.ceil((MAX_MS - elapsed) / 1000));
-        }
+        else if (cur.phase === 'playing' && now - start < 600) countdown = 0;
       }
-      setView(prev => (prev.countdown === countdown && prev.timeLeft === timeLeft ? prev : { countdown, timeLeft }));
+      setView(prev => (prev.countdown === countdown ? prev : { countdown }));
     };
 
     // ---- Estado ----
@@ -126,7 +134,7 @@ export function useTapRace(user: User, partner: User): TapRaceApi {
       if (next === prev) return;
       cur = next;
       setState(next);
-      if (next.phase !== prev.phase) onPhase(next);
+      if (next.phase !== prev.phase) onPhase(next, prev.phase);
     };
 
     const stopRaf = () => {
@@ -167,6 +175,16 @@ export function useTapRace(user: User, partner: User): TapRaceApi {
       }, SEND_EVERY_MS);
     };
 
+    const sendTarget = () => {
+      send('target', { userId: meId, value: cur.target, seq: cur.targetSeq, by: cur.targetBy ?? meId });
+    };
+    // Al desbloquear (nadie "Listo") se reafirma la meta con seq nuevo para que ambos converjan.
+    const reassertTarget = () => {
+      if (cur.phase !== 'lobby' || targetLocked(cur)) return;
+      dispatch({ type: 'retarget' });
+      sendTarget();
+    };
+
     const sendFinal = () => {
       send('final', { gameId: cur.gameId, userId: meId, count: cur.me.count, finishMs: cur.me.finishMs });
     };
@@ -185,10 +203,11 @@ export function useTapRace(user: User, partner: User): TapRaceApi {
       }, FINAL_WAIT_MS);
     };
 
-    function onPhase(next: GameState) {
+    function onPhase(next: GameState, prevPhase: GameState['phase']) {
       switch (next.phase) {
         case 'countdown':
           stopFinals();
+          saveTarget(next.target);
           seq = 0;
           lastSent = 0;
           acquireWakeLock();
@@ -206,6 +225,8 @@ export function useTapRace(user: User, partner: User): TapRaceApi {
           break;
         case 'result':
           // Los reenvios de `final` siguen hasta agotarse; solo se libera lo demas.
+          // Si se llega a result sin pasar por finishing (el rival ya habia llegado a la meta), mi final aun no se envio.
+          if (prevPhase !== 'finishing') startFinals();
           clearTimeout(finalWait);
           finalWait = undefined;
           stopRaf();
@@ -278,17 +299,17 @@ export function useTapRace(user: User, partner: User): TapRaceApi {
     }
 
     // ---- Inicio de ronda ----
-    const beginRound = (gameId: string, startAtEpoch: number) => {
+    const beginRound = (gameId: string, startAtEpoch: number, target: number) => {
       const startAtLocal = performance.now() + (startAtEpoch - Date.now());
-      dispatch({ type: 'start', gameId, startAtLocal });
+      dispatch({ type: 'start', gameId, startAtLocal, target });
     };
     // Solo el anfitrion emite `start` (si ambos pulsan "Listo" a la vez no hay carrera).
     const maybeStart = () => {
       if (!isHost || cur.phase !== 'lobby' || !cur.me.ready || !cur.peer.ready || !cur.peer.online) return;
       const startAtHost = Date.now() + LEAD_MS + COUNTDOWN_MS;
       const gameId = newGameId();
-      send('start', { gameId, startAtHost, target: TARGET, maxMs: MAX_MS });
-      beginRound(gameId, startAtHost);
+      send('start', { gameId, startAtHost, target: cur.target });
+      beginRound(gameId, startAtHost, cur.target);
     };
 
     // ---- Canal ----
@@ -305,6 +326,7 @@ export function useTapRace(user: User, partner: User): TapRaceApi {
         if (cur.phase !== 'lobby') return;
         // Quien llega tarde ve mi "Listo".
         if (cur.me.ready) send('ready', { userId: meId, ready: true });
+        sendTarget();
         maybeSync();
         maybeStart();
       });
@@ -312,7 +334,12 @@ export function useTapRace(user: User, partner: User): TapRaceApi {
       ch.on('broadcast', { event: 'ready' }, ({ payload }) => {
         if (payload?.userId !== peerId || typeof payload.ready !== 'boolean') return;
         dispatch({ type: 'ready', who: 'peer', ready: payload.ready });
+        if (!payload.ready) reassertTarget();
         maybeStart();
+      });
+      ch.on('broadcast', { event: 'target' }, ({ payload }) => {
+        if (payload?.userId !== peerId || typeof payload.by !== 'string' || !isNum(payload.value) || !isNum(payload.seq)) return;
+        dispatch({ type: 'target', value: payload.value, seq: payload.seq, by: payload.by });
       });
       ch.on('broadcast', { event: 'ping' }, ({ payload }) => {
         if (!isHost || typeof payload?.id !== 'string' || !isNum(payload.t0)) return;
@@ -326,8 +353,8 @@ export function useTapRace(user: User, partner: User): TapRaceApi {
         samples.push(offsetFromSample(t0, payload.tHost, Date.now()));
       });
       ch.on('broadcast', { event: 'start' }, ({ payload }) => {
-        if (isHost || cur.phase !== 'lobby' || typeof payload?.gameId !== 'string' || !isNum(payload.startAtHost)) return;
-        beginRound(payload.gameId, toLocalTime(payload.startAtHost, offset ?? 0));
+        if (isHost || cur.phase !== 'lobby' || typeof payload?.gameId !== 'string' || !isNum(payload.startAtHost) || !isNum(payload.target)) return;
+        beginRound(payload.gameId, toLocalTime(payload.startAtHost, offset ?? 0), payload.target);
       });
       ch.on('broadcast', { event: 'progress' }, ({ payload }) => {
         if (payload?.userId !== peerId || typeof payload.gameId !== 'string' || !isNum(payload.count) || !isNum(payload.seq)) return;
@@ -346,6 +373,11 @@ export function useTapRace(user: User, partner: User): TapRaceApi {
       ch.on('broadcast', { event: 'rematch' }, ({ payload }) => {
         if (payload?.userId !== peerId) return;
         dispatch({ type: 'rematch' });
+        // Si yo ya estaba en el lobby, mi meta/"listo" llegaron al rival cuando el aun estaba en result y se ignoraron: reenvio.
+        if (cur.phase === 'lobby') {
+          sendTarget();
+          if (cur.me.ready) send('ready', { userId: meId, ready: true });
+        }
       });
 
       ch.subscribe(status => {
@@ -402,7 +434,13 @@ export function useTapRace(user: User, partner: User): TapRaceApi {
         if (cur.phase !== 'lobby' || (ready && !isHost && offset === null)) return;
         dispatch({ type: 'ready', who: 'me', ready });
         send('ready', { userId: meId, ready });
+        if (!ready) reassertTarget();
         maybeStart();
+      },
+      setTarget: value => {
+        const prevSeq = cur.targetSeq;
+        dispatch({ type: 'setTarget', value });
+        if (cur.targetSeq !== prevSeq) sendTarget();
       },
       rematch: () => {
         if (cur.phase !== 'result' && cur.phase !== 'aborted') return;
@@ -421,8 +459,9 @@ export function useTapRace(user: User, partner: User): TapRaceApi {
 
   const tap = useCallback(() => actionsRef.current?.tap(), []);
   const setReady = useCallback((ready: boolean) => actionsRef.current?.setReady(ready), []);
+  const setTarget = useCallback((value: number) => actionsRef.current?.setTarget(value), []);
   const rematch = useCallback(() => actionsRef.current?.rematch(), []);
   const leave = useCallback(() => actionsRef.current?.leave(), []);
 
-  return { state, clockReady, countdown: view.countdown, timeLeft: view.timeLeft, tap, setReady, rematch, leave };
+  return { state, clockReady, countdown: view.countdown, tap, setReady, setTarget, rematch, leave };
 }

@@ -8,11 +8,13 @@ import { getReturnHref, getServerReturnHref } from '../../lib/game-nav';
 import { subscribeNone } from '../../lib/session';
 import { useGameSession } from '../../lib/use-game-session';
 import { useTapRace } from '../../lib/use-tap-race';
-import { MAX_MS, TARGET, type GameState, type Phase } from '../../lib/tap-race';
+import { targetLocked, type GameState, type Phase } from '../../lib/tap-race';
 import { useToast } from '../Toast';
 import LoginView from '../LoginView';
 import { TapRaceSkeleton } from '../Skeletons';
+import SadFace from '../SadFace';
 import RaceLane from './RaceLane';
+import TargetPicker from './TargetPicker';
 
 const VIBRATE_KEY = 'fortachones-vibrar';
 const INVITE_COOLDOWN_S = 60;
@@ -92,7 +94,7 @@ export default function TapRaceView() {
 
 function TapRaceGame({ user, partner, backHref }: { user: User; partner: User; backHref: string }) {
   const showToast = useToast();
-  const { state, clockReady, countdown, timeLeft, tap, setReady, rematch, leave } = useTapRace(user, partner);
+  const { state, clockReady, countdown, tap, setReady, setTarget, rematch, leave } = useTapRace(user, partner);
   const { phase, me, peer, session } = state;
   const [vibrate, setVibrate] = useState(readVibrate);
   const [cooldown, setCooldown] = useState(0);
@@ -143,9 +145,11 @@ function TapRaceGame({ user, partner, backHref }: { user: User; partner: User; b
     showToast(`Invitación enviada a ${partner.display_name}`);
   }
 
+  const { target } = state;
   const winnerUser = state.winner === 'me' ? user : state.winner === 'peer' ? partner : null;
+  const loserUser = state.winner === 'me' ? partner : state.winner === 'peer' ? user : null;
   const note = phase === 'lobby'
-    ? `Gana quien llegue primero a ${TARGET} toques (tope ${MAX_MS / 1000} s)`
+    ? `Gana quien llegue primero a ${target} toques`
     : phase === 'connecting' ? 'Un momento…' : '';
 
   return (
@@ -169,8 +173,8 @@ function TapRaceGame({ user, partner, backHref }: { user: User; partner: User; b
 
       <div className="gutter">
         <main className="inner single race" data-phase={phase}>
-          <RaceLane player={user} label="Tú" count={me.count} mine />
-          <RaceLane player={partner} label={partner.display_name} count={peer.count} />
+          <RaceLane player={user} label="Tú" count={me.count} target={target} mine />
+          <RaceLane player={partner} label={partner.display_name} count={peer.count} target={target} />
 
           {phase === 'connecting' && (
             <section className="panel race-panel"><p className="empty">Conectando con el juego…</p></section>
@@ -191,6 +195,7 @@ function TapRaceGame({ user, partner, backHref }: { user: User; partner: User; b
                   </button>
                 )}
               </div>
+              <TargetPicker value={target} locked={targetLocked(state)} onChange={setTarget} />
               <label className="choice race-choice">
                 <input type="checkbox" checked={vibrate} onChange={e => toggleVibrate(e.target.checked)} />
                 Vibrar al tocar
@@ -210,7 +215,7 @@ function TapRaceGame({ user, partner, backHref }: { user: User; partner: User; b
                 }}>
                 <span className="race-pad-count">{me.count}</span>
                 <span className="race-pad-label">
-                  {phase === 'playing' && timeLeft !== null ? `${timeLeft} s` : phase === 'finishing' ? 'Esperando el resultado…' : 'toques'}
+                  {phase === 'finishing' ? 'Esperando el resultado…' : `de ${target} toques`}
                 </span>
               </button>
               <div className="race-overlay" aria-live="assertive">
@@ -221,12 +226,28 @@ function TapRaceGame({ user, partner, backHref }: { user: User; partner: User; b
 
           {phase === 'result' && (
             <section className="panel race-panel" aria-live="polite">
-              {winnerUser && (
-                <svg className="avatar race-winner" data-user={winnerUser.username} viewBox="0 0 120 120" aria-hidden="true">
-                  <use href={`#${winnerUser.face}`} />
-                </svg>
-              )}
-              <h2>{state.winner === 'me' ? '¡Ganaste!' : state.winner === 'peer' ? `${partner.display_name} ganó` : '¡Empate!'}</h2>
+              <div className="race-faces">
+                {winnerUser && (
+                  <div className="race-face" data-outcome="win">
+                    <svg className="avatar race-winner" data-user={winnerUser.username} viewBox="0 0 120 120" aria-hidden="true">
+                      <use href={`#${winnerUser.face}`} />
+                    </svg>
+                    <span>{winnerUser.display_name} ganó</span>
+                  </div>
+                )}
+                {loserUser && (
+                  <div className="race-face" data-outcome="lose">
+                    <SadFace user={loserUser} className="goodbye-face race-sad" />
+                    <span>{loserUser.display_name} perdió</span>
+                  </div>
+                )}
+                {!winnerUser && (
+                  <svg className="avatar race-winner" data-user={user.username} viewBox="0 0 120 120" aria-hidden="true">
+                    <use href={`#${user.face}`} />
+                  </svg>
+                )}
+              </div>
+              <h2>{state.winner === 'me' ? '¡Ganaste!' : state.winner === 'peer' ? 'Perdiste' : '¡Empate!'}</h2>
               <p className="race-detail">Tú: {describe(me)} · {partner.display_name}: {describe(peer)}</p>
               <div className="race-actions">
                 <button className="btn" type="button" onClick={rematch}>Revancha</button>
