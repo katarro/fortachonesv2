@@ -24,16 +24,18 @@ export function usePush(user: User | null) {
     return () => { cancelled = true; };
   }, [userId]);
 
-  const enable = useCallback(async (): Promise<boolean> => {
-    if (!userId) return false;
+  const enable = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!userId) return { ok: false };
     setBusy(true);
     try {
       const next = await subscribePush(userId);
       setState(next);
-      return next === 'subscribed';
-    } catch {
+      return { ok: next === 'subscribed' };
+    } catch (err) {
+      console.error('[push] enable failed', err);
       setState(await getPushState().catch(() => 'unsupported' as PushState));
-      return false;
+      const e = err as { message?: string } | null;
+      return { ok: false, error: e?.message || String(err) };
     } finally {
       setBusy(false);
     }

@@ -228,7 +228,8 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
     if (push.state === 'subscribed') {
       showToast((await push.disable()) ? 'Notificaciones desactivadas' : 'No se pudo desactivar las notificaciones');
     } else {
-      showToast((await push.enable()) ? 'Notificaciones activadas' : 'No se pudo activar las notificaciones');
+      const res = await push.enable();
+      showToast(res.ok ? 'Notificaciones activadas' : `No se pudo activar las notificaciones${res.error ? `: ${res.error}` : ''}`);
     }
   }
 
