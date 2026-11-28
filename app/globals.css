@@ -17,8 +17,8 @@ img { max-width: 100%; }
   --tear: #7c52c7;
   --skin-a: #f8cdb0; --skin-b: #e3a982; --hair-a: #5b1a33; --hair-b: #2f1c2b; --lip: #d4264f; --blush: #f17e93;
   --shadow: 0 10px 30px rgba(70,20,70,.1);
-  --display: "Yeseva One", Georgia, "Times New Roman", serif;
-  --body: "Figtree", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --display: var(--font-yeseva), "Yeseva One", Georgia, "Times New Roman", serif;
+  --body: var(--font-figtree), "Figtree", "Segoe UI", system-ui, -apple-system, sans-serif;
 }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
   --bg: #190d1c; --surface: #27152c; --surface-2: #341d3a; --glass: rgba(39,21,44,.84);
@@ -172,7 +172,7 @@ main.inner { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; pa
 .bill { display: grid; align-content: start; gap: 10px; width: 100%; min-width: 0; padding: 10px; text-align: left; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 18px; transition: transform .18s, box-shadow .18s; }
 .bill:hover { transform: translateY(-2px); box-shadow: var(--shadow); }
 .bill[data-state="missing"] { border: 1.5px dashed var(--purple); background: transparent; }
-.bill-media { display: grid; place-items: center; aspect-ratio: 4 / 3; max-width: 100%; border-radius: 11px; overflow: hidden; background: var(--surface-2); color: var(--purple); }
+.bill-media { position: relative; display: grid; place-items: center; aspect-ratio: 4 / 3; max-width: 100%; border-radius: 11px; overflow: hidden; background: var(--surface-2); color: var(--purple); }
 .bill-media img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .bill-media .icon { width: 30px; height: 30px; }
 .bill-media svg.fill { width: 30px; height: 30px; fill: currentColor; opacity: .55; }
@@ -348,3 +348,31 @@ dialog::backdrop { background: rgba(20,5,20,.72); }
   .btn, .bill, .bar { transition: none; }
   .bill:hover { transform: none; }
 }
+
+/* Skeletons (solo primera carga; la cache de datos los evita al volver a una vista) */
+.sk-block, .sk-line, .sk-pill { background: var(--surface-2); position: relative; overflow: hidden; }
+.sk-block::after, .sk-line::after, .sk-pill::after { content: ""; position: absolute; inset: 0; transform: translateX(-100%); background: linear-gradient(90deg, transparent, var(--glass), transparent); animation: sk-shimmer 1.4s infinite; }
+.sk-line { display: block; height: 14px; border-radius: 7px; }
+.sk-line.title { height: 28px; width: min(260px, 70%); border-radius: 9px; }
+.sk-line.note { height: 14px; width: min(180px, 50%); margin-top: 8px; }
+.sk-line.w-40 { width: 40%; } .sk-line.w-60 { width: 60%; } .sk-line.w-80 { width: 80%; }
+.sk-line.inline { display: inline-block; width: 84px; height: 12px; vertical-align: middle; }
+.sk-line.amount { height: 22px; width: 55%; }
+.sk-pill { display: inline-block; width: 72px; height: 34px; border-radius: 999px; }
+.sk-block.circle { width: 30px; height: 30px; border-radius: 50%; }
+.bill.sk { pointer-events: none; }
+.bill.sk:hover { transform: none; box-shadow: none; }
+.sk-row { display: grid; grid-template-columns: 30px minmax(0, 1fr); align-items: center; gap: 14px; min-height: 58px; padding: 8px 6px; border-bottom: 1px solid var(--line); }
+.sk-row:last-child { border-bottom: 0; }
+.sk-account { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: center; gap: 14px; padding-block: 12px; border-bottom: 1px solid var(--line); }
+.sk-account:last-child { border-bottom: 0; }
+.sk-block.switch { width: 44px; height: 26px; border-radius: 999px; }
+@keyframes sk-shimmer { to { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .sk-block::after, .sk-line::after, .sk-pill::after { animation: none; } }
+
+/* Splash de carga inicial */
+.splash { display: grid; place-items: center; min-height: 100dvh; background: var(--bg); }
+.splash .brand { font-size: clamp(1.6rem, 7vw, 2.2rem); animation: splash-pulse 1.4s ease-in-out infinite; }
+.splash .brand svg { width: 1em; height: 1em; fill: currentColor; }
+@keyframes splash-pulse { 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .splash .brand { animation: none; } }

@@ -1,33 +1,25 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
-import type { Account } from '../../lib/types';
-import { getAccounts, getExpenseAccountIds, addAccount, updateAccount, deleteAccount } from '../../lib/services';
+import { memo, useState, useRef, useMemo } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { addAccount, updateAccount, deleteAccount } from '../../lib/services';
+import { keys, useAccounts, useExpenseCounts, setAccountsCache } from '../../lib/queries';
+import { AccountListSkeleton } from '../Skeletons';
 
 interface Props {
   isActive: boolean;
   showToast: (msg: string) => void;
 }
 
-export default function MantenedorView({ isActive, showToast }: Props) {
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [expCountMap, setExpCountMap] = useState<Map<number, number>>(new Map());
-  const [loading, setLoading] = useState(true);
+function MantenedorView({ isActive, showToast }: Props) {
+  const qc = useQueryClient();
+  const accountsQuery = useAccounts(isActive);
+  const countsQuery = useExpenseCounts(isActive);
+  const accounts = useMemo(() => accountsQuery.data ?? [], [accountsQuery.data]);
+  const expCounts = countsQuery.data;
+  const loading = accountsQuery.isPending || countsQuery.isPending;
   const [addError, setAddError] = useState<string | null>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
-
-  async function fetchData() {
-    const [accs, expIds] = await Promise.all([getAccounts(), getExpenseAccountIds()]);
-    const countMap = new Map<number, number>();
-    expIds.forEach(({ account_id }) => countMap.set(account_id, (countMap.get(account_id) ?? 0) + 1));
-    setAccounts(accs);
-    setExpCountMap(countMap);
-    setLoading(false);
-  }
-
-  useEffect(() => {
-    if (isActive) fetchData();
-  }, [isActive]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function handleAdd(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -38,13 +30,19 @@ export default function MantenedorView({ isActive, showToast }: Props) {
     setAddError(null);
     if (nameInputRef.current) nameInputRef.current.value = '';
     showToast(`${result.account.name} agregada a las cuentas`);
-    fetchData();
+    setAccountsCache(qc, old => [...old, result.account]);
   }
 
   async function handleToggle(id: number, active: boolean) {
+    // Optimista: el switch cambia al instante; si falla se revalida.
+    setAccountsCache(qc, old => old.map(a => (a.id === id ? { ...a, active } : a)));
     const updated = await updateAccount(id, { active });
-    if (updated) showToast(`${updated.name} ${updated.active ? 'activada' : 'desactivada'}`);
-    fetchData();
+    if (updated) {
+      showToast(`${updated.name} ${updated.active ? 'activada' : 'desactivada'}`);
+      setAccountsCache(qc, old => old.map(a => (a.id === id ? updated : a)));
+    } else {
+      qc.invalidateQueries({ queryKey: keys.accounts });
+    }
   }
 
   async function handleRename(id: number, name: string) {
@@ -55,22 +53,24 @@ export default function MantenedorView({ isActive, showToast }: Props) {
     const updated = await updateAccount(id, { name: trimmed });
     if (!updated) {
       showToast(`Ya existe una cuenta llamada "${trimmed}".`);
-      fetchData();
+      qc.invalidateQueries({ queryKey: keys.accounts });
     } else {
       showToast(`Nombre cambiado a ${updated.name}`);
+      setAccountsCache(qc, old => old.map(a => (a.id === id ? updated : a)));
     }
   }
 
   async function handleDelete(id: number) {
     const acc = accounts.find(a => a.id === id);
-    await deleteAccount(id);
+    const ok = await deleteAccount(id);
+    if (!ok) { qc.invalidateQueries({ queryKey: keys.accounts }); return; }
     showToast(`${acc?.name ?? ''} eliminada`);
-    fetchData();
+    setAccountsCache(qc, old => old.filter(a => a.id !== id));
   }
 
-  const activeCount = accounts.filter(a => a.active).length;
+  const activeCount = useMemo(() => accounts.filter(a => a.active).length, [accounts]);
 
-  if (loading) return <div className="gutter"><main className="inner single" /></div>;
+  if (loading) return <AccountListSkeleton title="Mantenedor de cuentas" />;
 
   return (
     <>
@@ -106,7 +106,7 @@ export default function MantenedorView({ isActive, showToast }: Props) {
             </div>
             <div className="account-list">
               {accounts.map(account => {
-                const count = expCountMap.get(account.id) ?? 0;
+                const count = expCounts?.[account.id] ?? 0;
                 const usage = count === 1 ? '1 registro' : `${count} registros`;
                 return (
                   <div key={account.id} className="account-row">
@@ -139,3 +139,5 @@ export default function MantenedorView({ isActive, showToast }: Props) {
     </>
   );
 }
+
+export default memo(MantenedorView);

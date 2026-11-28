@@ -14,10 +14,11 @@ export async function signOut() {
   await supabase.auth.signOut();
 }
 
-export async function restoreSession(): Promise<User | null> {
+export async function restoreSession(): Promise<{ user: User; allUsers: User[] } | null> {
   const { data } = await supabase.auth.getSession();
   if (!data.session?.user) return null;
-  return getProfile(data.session.user.id);
+  const [user, allUsers] = await Promise.all([getProfile(data.session.user.id), getAllProfiles()]);
+  return user ? { user, allUsers } : null;
 }
 
 export async function getProfile(userId: string): Promise<User | null> {
@@ -33,7 +34,8 @@ export async function getAllProfiles(): Promise<User[]> {
 // --- Accounts ---
 
 export async function getAccounts(): Promise<Account[]> {
-  const { data } = await supabase.from('accounts').select('id, name, active').order('id');
+  const { data, error } = await supabase.from('accounts').select('id, name, active').order('id');
+  if (error) throw error;
   return data ?? [];
 }
 
@@ -58,22 +60,52 @@ export async function updateAccount(id: number, changes: Partial<Account>): Prom
   return data ?? null;
 }
 
-export async function deleteAccount(id: number) {
-  await supabase.from('accounts').delete().eq('id', id);
+export async function deleteAccount(id: number): Promise<boolean> {
+  const { error } = await supabase.from('accounts').delete().eq('id', id);
+  return !error;
 }
 
 // --- Expenses ---
 
+const EXPENSE_LIST_COLUMNS = 'id, account_id, amount, date, month, author_id, photo_url';
+
 export async function getExpenses(months?: string[]): Promise<Expense[]> {
-  let query = supabase.from('expenses').select('*');
+  let query = supabase.from('expenses').select(EXPENSE_LIST_COLUMNS);
   if (months?.length) query = query.in('month', months);
-  const { data } = await query.order('date', { ascending: false });
+  const { data, error } = await query.order('date', { ascending: false });
+  if (error) throw error;
   return data ?? [];
 }
 
-export async function getExpenseAccountIds(): Promise<{ account_id: number }[]> {
-  const { data } = await supabase.from('expenses').select('account_id');
-  return data ?? [];
+export async function getExpenseMonths(): Promise<string[]> {
+  const { data, error } = await supabase.from('expenses').select('month');
+  if (error) throw error;
+  return [...new Set((data ?? []).map(r => r.month as string))].sort();
+}
+
+/** Registros por cuenta. Usa la RPC expense_counts_by_account (docs/perf-migrations.md); si no existe, cuenta en cliente. */
+export async function getExpenseCountsByAccount(): Promise<Record<number, number>> {
+  const counts: Record<number, number> = {};
+  const rpc = await supabase.rpc('expense_counts_by_account');
+  if (!rpc.error && rpc.data) {
+    for (const row of rpc.data as { account_id: number; total: number }[]) counts[row.account_id] = Number(row.total);
+    return counts;
+  }
+  // Fallback: un conteo en BD por cuenta (head: sin descargar filas), en paralelo.
+  const { data: accs, error: accErr } = await supabase.from('accounts').select('id');
+  if (accErr) throw accErr;
+  const results = await Promise.all(
+    (accs ?? []).map(async ({ id }) => {
+      const { count, error } = await supabase
+        .from('expenses')
+        .select('id', { count: 'exact', head: true })
+        .eq('account_id', id);
+      if (error) throw error;
+      return [id as number, count ?? 0] as const;
+    }),
+  );
+  for (const [id, count] of results) if (count > 0) counts[id] = count;
+  return counts;
 }
 
 export async function upsertExpense(params: {
@@ -81,18 +113,19 @@ export async function upsertExpense(params: {
   month: string;
   amount: number;
   date: string;
-  photoUrl: string | null;
+  /** undefined = no tocar la foto existente. */
+  photoUrl?: string | null;
   authorId: string;
   existingId?: number;
 }): Promise<Expense | null> {
-  const record = {
+  const record: Record<string, unknown> = {
     account_id: params.accountId,
     month: params.month,
     amount: params.amount,
     date: params.date,
-    photo_url: params.photoUrl,
     author_id: params.authorId,
   };
+  if (params.photoUrl !== undefined || !params.existingId) record.photo_url = params.photoUrl ?? null;
   if (params.existingId) {
     const { data } = await supabase.from('expenses').update(record).eq('id', params.existingId).select().single();
     return data ?? null;
@@ -101,14 +134,23 @@ export async function upsertExpense(params: {
   return data ?? null;
 }
 
-export async function deleteExpense(id: number) {
-  await supabase.from('expenses').delete().eq('id', id);
+export async function deleteExpense(id: number): Promise<boolean> {
+  const { error } = await supabase.from('expenses').delete().eq('id', id);
+  return !error;
 }
 
 // --- Tasks ---
 
+const TASK_COLUMNS = 'id, title, description, author_id, done, date, photo_url';
+const TASK_LIMIT = 200;
+
 export async function getTasks(): Promise<Task[]> {
-  const { data } = await supabase.from('tasks').select('*').order('created_at', { ascending: false });
+  const { data, error } = await supabase
+    .from('tasks')
+    .select(TASK_COLUMNS)
+    .order('created_at', { ascending: false })
+    .limit(TASK_LIMIT);
+  if (error) throw error;
   return data ?? [];
 }
 
@@ -142,19 +184,34 @@ export async function updateTask(
   return data ?? null;
 }
 
-export async function deleteTask(id: number) {
-  await supabase.from('tasks').delete().eq('id', id);
+export async function deleteTask(id: number): Promise<boolean> {
+  const { error } = await supabase.from('tasks').delete().eq('id', id);
+  return !error;
 }
 
 // --- Notifications ---
 
+const NOTIFICATION_LIMIT = 30;
+
 export async function getNotifications(recipientId: string): Promise<Notification[]> {
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from('notifications')
-    .select('*, tasks(title, date, author_id)')
+    .select('id, recipient_id, task_id, read, tasks(title, date, author_id)')
     .eq('recipient_id', recipientId)
-    .order('created_at', { ascending: false });
-  return data ?? [];
+    .order('created_at', { ascending: false })
+    .limit(NOTIFICATION_LIMIT);
+  if (error) throw error;
+  return (data ?? []) as unknown as Notification[];
+}
+
+export async function getUnreadNotificationCount(recipientId: string): Promise<number> {
+  const { count, error } = await supabase
+    .from('notifications')
+    .select('id', { count: 'exact', head: true })
+    .eq('recipient_id', recipientId)
+    .eq('read', false);
+  if (error) throw error;
+  return count ?? 0;
 }
 
 export async function addNotification(recipientId: string, taskId: number) {
@@ -176,7 +233,11 @@ export async function deleteNotificationsForTask(taskId: number) {
 // --- Shopping ---
 
 export async function getShoppingItems(): Promise<ShoppingItem[]> {
-  const { data } = await supabase.from('shopping_items').select('*').order('created_at');
+  const { data, error } = await supabase
+    .from('shopping_items')
+    .select('id, text, bought_by_id')
+    .order('created_at');
+  if (error) throw error;
   return data ?? [];
 }
 
@@ -209,8 +270,9 @@ export async function updateShoppingItem(id: number, text: string): Promise<Shop
   return data ?? null;
 }
 
-export async function deleteShoppingItem(id: number) {
-  await supabase.from('shopping_items').delete().eq('id', id);
+export async function deleteShoppingItem(id: number): Promise<boolean> {
+  const { error } = await supabase.from('shopping_items').delete().eq('id', id);
+  return !error;
 }
 
 export async function clearShoppingItems(scope: 'all' | 'bought' | 'pending') {

@@ -1,13 +1,17 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useSyncExternalStore } from 'react';
 import type { Notification, User } from '../lib/types';
 import { type Route, ROUTES } from '../lib/types';
 import { Format } from '../lib/format';
-import { getNotifications, markNotificationRead, markAllNotificationsRead } from '../lib/services';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { getNotifications, getUnreadNotificationCount, markNotificationRead, markAllNotificationsRead } from '../lib/services';
+import { keys } from '../lib/queries';
+import { getIsDark, getServerIsDark, subscribeTheme, toggleTheme } from '../lib/theme';
 
 interface Props {
-  user: User;
+  /** null mientras la sesion/perfiles cargan: el shell se pinta igual con placeholders. */
+  user: User | null;
   allUsers: User[];
   route: Route;
   notifKey: number;
@@ -19,41 +23,46 @@ interface Props {
 }
 
 export default function AppShell({ user, allUsers, route, notifKey, onNavigate, onLogout, onOpenTask, showToast, children }: Props) {
-  const [notifications, setNotifications] = useState<Notification[]>([]);
   const [goodbyeOpen, setGoodbyeOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
-  const [isDark, setIsDark] = useState(false);
+  const isDark = useSyncExternalStore(subscribeTheme, getIsDark, getServerIsDark);
   const viewsRef = useRef<HTMLDivElement>(null);
   const routeRef = useRef(route);
   const notifDialogRef = useRef<HTMLDialogElement>(null);
   const goodbyeDialogRef = useRef<HTMLDialogElement>(null);
   const navDialogRef = useRef<HTMLDialogElement>(null);
 
-  // Theme init
+  // Theme: el tema se lee del store externo y se aplica al <html>
   useEffect(() => {
-    const saved = localStorage.getItem('fortachones-tema');
-    const dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
-    setIsDark(dark);
-    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  }, []);
-
-  function toggleTheme() {
-    setIsDark(prev => {
-      const next = !prev;
-      document.documentElement.dataset.theme = next ? 'dark' : 'light';
-      localStorage.setItem('fortachones-tema', next ? 'dark' : 'light');
-      return next;
-    });
-  }
+    document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+  }, [isDark]);
 
   // Notifications
-  async function fetchNotifs() {
-    const data = await getNotifications(user.id);
-    setNotifications(data);
-  }
-  useEffect(() => { fetchNotifs(); }, [notifKey]); // eslint-disable-line
+  // El contador usa un count liviano; la lista completa solo se pide al abrir el panel.
+  const qc = useQueryClient();
+  const userId = user?.id ?? '';
+  const unreadQuery = useQuery({
+    queryKey: keys.unread(userId),
+    queryFn: () => getUnreadNotificationCount(userId),
+    enabled: !!user,
+  });
+  const notifsQuery = useQuery({
+    queryKey: keys.notifications(userId),
+    queryFn: () => getNotifications(userId),
+    enabled: !!user && notifOpen,
+  });
+  const notifications = notifsQuery.data ?? [];
+  const unreadCount = unreadQuery.data ?? 0;
 
-  const unreadCount = notifications.filter(n => !n.read).length;
+  function refreshNotifs() {
+    qc.invalidateQueries({ queryKey: keys.unread(userId) });
+    qc.invalidateQueries({ queryKey: keys.notifications(userId) });
+  }
+  const firstNotifKey = useRef(true);
+  useEffect(() => {
+    if (firstNotifKey.current) { firstNotifKey.current = false; return; }
+    refreshNotifs();
+  }, [notifKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Dialogs
   useEffect(() => {
@@ -189,21 +198,22 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
       container.removeEventListener('pointerup', onUp);
       container.removeEventListener('click', onClickCapture, true);
     };
-  }, [onNavigate]); // eslint-disable-line
+  }, [onNavigate]);
 
   async function handleNotifClick(notif: Notification) {
     await markNotificationRead(notif.id);
     setNotifOpen(false);
     if (notif.task_id) onOpenTask(notif.task_id);
-    fetchNotifs();
+    refreshNotifs();
   }
 
   async function handleMarkAllRead() {
+    if (!user) return;
     await markAllNotificationsRead(user.id);
-    fetchNotifs();
+    refreshNotifs();
   }
 
-  const partner = allUsers.find(u => u.id !== user.id);
+  const partner = user ? allUsers.find(u => u.id !== user.id) : undefined;
   const bellLabel = unreadCount === 1 ? 'Notificaciones, 1 sin leer' : `Notificaciones, ${unreadCount} sin leer`;
 
   return (
@@ -229,9 +239,13 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
               )}
             </button>
             <span>
-              <svg className="avatar" data-user={user.username} viewBox="0 0 120 120" aria-hidden="true">
-                <use href={`#${user.face}`}/>
-              </svg>
+              {user
+                ? (
+                  <svg className="avatar" data-user={user.username} viewBox="0 0 120 120" aria-hidden="true">
+                    <use href={`#${user.face}`}/>
+                  </svg>
+                )
+                : <span className="avatar sk-block" aria-hidden="true" />}
             </span>
           </div>
           <div className="page-dots" aria-hidden="true">
@@ -256,10 +270,21 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
             </button>
           </div>
           <div className="drawer-user">
-            <svg className="avatar" data-user={user.username} viewBox="0 0 120 120" aria-hidden="true">
-              <use href={`#${user.face}`}/>
-            </svg>
-            <span>{user.display_name}</span>
+            {user
+              ? (
+                <>
+                  <svg className="avatar" data-user={user.username} viewBox="0 0 120 120" aria-hidden="true">
+                    <use href={`#${user.face}`}/>
+                  </svg>
+                  <span>{user.display_name}</span>
+                </>
+              )
+              : (
+                <>
+                  <span className="avatar sk-block" aria-hidden="true" />
+                  <span className="sk-line inline" aria-hidden="true" />
+                </>
+              )}
           </div>
           <nav className="drawer-nav" aria-label="Secciones">
             {([['mantenedor','Mantenedor'],['historico','Histórico'],['cuentas','Cuentas'],['nidito','Nidito de amor'],['superduper','Super duper']] as [Route,string][]).map(([r,label]) => (
@@ -296,7 +321,7 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
           </div>
           <ul className="notif-list">
             {notifications.length === 0
-              ? <li className="empty">Sin notificaciones por ahora.</li>
+              ? <li className="empty">{notifsQuery.isPending ? 'Cargando…' : 'Sin notificaciones por ahora.'}</li>
               : notifications.map(n => {
                   const actor = allUsers.find(u => u.id === n.tasks?.author_id);
                   return (
@@ -318,7 +343,7 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
                   );
                 })}
           </ul>
-          {notifications.some(n => !n.read) && (
+          {unreadCount > 0 && (
             <button className="chip notif-read-all" type="button" onClick={handleMarkAllRead}>
               Marcar todas como leídas
             </button>
@@ -329,12 +354,7 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
       {/* Goodbye dialog */}
       <dialog ref={goodbyeDialogRef} aria-labelledby="goodbye-title" onClose={() => setGoodbyeOpen(false)}>
         <div className="goodbye">
-          <div className="drops" aria-hidden="true">
-            {Array.from({ length: 70 }, (_, i) => {
-              const d = 0.7 + Math.random() * 0.8;
-              return <i key={i} style={{ '--x': `${(Math.random()*100).toFixed(1)}%`, '--y': `${(Math.random()*95).toFixed(1)}%`, '--h': `${(14+Math.random()*16).toFixed(0)}px`, '--o': `${(0.25+Math.random()*0.4).toFixed(2)}`, '--d': `${d.toFixed(2)}s`, '--delay': `${(-Math.random()*d).toFixed(2)}s` } as React.CSSProperties} />
-            })}
-          </div>
+          {goodbyeOpen && <Drops />}
           <div className="goodbye-box">
             {partner && <SadFace user={partner} />}
             <h2 id="goodbye-title">No me dejes... Yo Te Amo</h2>
@@ -349,6 +369,26 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
         </div>
       </dialog>
     </>
+  );
+}
+
+/** Gotas de lluvia: se montan solo al abrir el dialogo (valores aleatorios fuera del SSR/render del shell). */
+function Drops() {
+  const [drops] = useState(() => Array.from({ length: 70 }, () => {
+    const d = 0.7 + Math.random() * 0.8;
+    return {
+      '--x': `${(Math.random() * 100).toFixed(1)}%`,
+      '--y': `${(Math.random() * 95).toFixed(1)}%`,
+      '--h': `${(14 + Math.random() * 16).toFixed(0)}px`,
+      '--o': `${(0.25 + Math.random() * 0.4).toFixed(2)}`,
+      '--d': `${d.toFixed(2)}s`,
+      '--delay': `${(-Math.random() * d).toFixed(2)}s`,
+    } as React.CSSProperties;
+  }));
+  return (
+    <div className="drops" aria-hidden="true">
+      {drops.map((style, i) => <i key={i} style={style} />)}
+    </div>
   );
 }
 

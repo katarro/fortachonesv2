@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import type { User } from '../lib/types';
 import { signIn } from '../lib/services';
 
@@ -29,11 +29,8 @@ export default function LoginView({ onLogin }: Props) {
   const [showPass, setShowPass] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [rainDrops, setRainDrops] = useState<ReturnType<typeof buildRainDrops>>([]);
-
-  useEffect(() => {
-    setRainDrops(buildRainDrops());
-  }, []);
+  // El login solo se renderiza en cliente (nunca en SSR), asi que los valores aleatorios no desajustan la hidratacion.
+  const [rainDrops] = useState(buildRainDrops);
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();

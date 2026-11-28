@@ -1,15 +1,21 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import Image from 'next/image';
+import { memo, useState, useMemo, useCallback } from 'react';
+import dynamic from 'next/dynamic';
 import type { Account, Expense, User } from '../../lib/types';
-import { Format, lastMonths } from '../../lib/format';
-import { getAccounts, getExpenses } from '../../lib/services';
-import ExpenseModal from '../ExpenseModal';
+import { CHART_MONTHS, Format, lastMonths } from '../../lib/format';
+import { useQueryClient } from '@tanstack/react-query';
+import { useAccounts, useExpenses, useExpenseMonths, upsertExpenseInCache, removeExpenseFromCache } from '../../lib/queries';
+import { useEver } from '../../lib/hooks';
+import ByLine from '../ByLine';
+import { BillGridSkeleton } from '../Skeletons';
 
-const CHART_MONTHS = 6;
+// El modal no se ve al inicio: su codigo se carga la primera vez que se abre.
+const ExpenseModal = dynamic(() => import('../ExpenseModal'));
 
 interface Props {
-  user: User;
+  user: User | null;
   allUsers: User[];
   isActive: boolean;
   showToast: (msg: string) => void;
@@ -17,10 +23,8 @@ interface Props {
 
 interface ModalTarget { accountId: number; month: string }
 
-export default function HistoricoView({ user, allUsers, isActive, showToast }: Props) {
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [loading, setLoading] = useState(true);
+function HistoricoView({ user, allUsers, isActive, showToast }: Props) {
+  const qc = useQueryClient();
   const [modal, setModal] = useState<ModalTarget | null>(null);
   const [category, setCategory] = useState<string>('all');
   const [currentMonth, setCurrentMonth] = useState(() => {
@@ -31,49 +35,70 @@ export default function HistoricoView({ user, allUsers, isActive, showToast }: P
 
   const chartMonths = useMemo(() => lastMonths(CHART_MONTHS), []);
 
-  async function fetchData() {
-    const [accs, exps] = await Promise.all([getAccounts(), getExpenses()]);
-    setAccounts(accs);
-    setExpenses(exps);
-    setLoading(false);
-  }
+  // Solo los 6 meses del grafico + el mes elegido (todos los meses solo con "Todos").
+  const monthsToFetch = useMemo(
+    () => (showAll ? undefined : [...new Set([...chartMonths, currentMonth])]),
+    [showAll, chartMonths, currentMonth]
+  );
+  const accountsQuery = useAccounts(isActive);
+  const expensesQuery = useExpenses(monthsToFetch, isActive);
+  const monthsQuery = useExpenseMonths(isActive);
+  const accounts = useMemo(() => accountsQuery.data ?? [], [accountsQuery.data]);
+  const expenses = useMemo(() => expensesQuery.data ?? [], [expensesQuery.data]);
+  const loading = accountsQuery.isPending || expensesQuery.isPending;
 
-  useEffect(() => {
-    if (isActive) fetchData();
-  }, [isActive]); // eslint-disable-line react-hooks/exhaustive-deps
+  const profilesLoading = !user;
+  const mountModal = useEver(modal !== null);
 
-  const active = accounts.filter(a => a.active);
+  const active = useMemo(() => accounts.filter(a => a.active), [accounts]);
 
   const pickableMonths = useMemo(() => {
-    const fromExpenses = expenses.map(e => e.month);
+    const fromExpenses = [...(monthsQuery.data ?? []), ...expenses.map(e => e.month)];
     return [...new Set([Format.monthKey(new Date()), ...fromExpenses])].sort().reverse();
-  }, [expenses]);
+  }, [expenses, monthsQuery.data]);
 
   // Reset category if account was deactivated/removed
   const validCategory = active.some(a => String(a.id) === category) ? category : 'all';
 
-  const shownAccounts = validCategory === 'all'
-    ? active
-    : active.filter(a => String(a.id) === validCategory);
-  const shownIds = shownAccounts.map(a => a.id);
+  const shownAccounts = useMemo(
+    () => validCategory === 'all' ? active : active.filter(a => String(a.id) === validCategory),
+    [active, validCategory],
+  );
+  const shownIds = useMemo(() => shownAccounts.map(a => a.id), [shownAccounts]);
 
-  const chosenMonths = showAll ? pickableMonths : [currentMonth];
+  const chosenMonths = useMemo(
+    () => (showAll ? pickableMonths : [currentMonth]),
+    [showAll, pickableMonths, currentMonth],
+  );
 
-  const totalFor = (m: string, ids: number[]) =>
+  const totalFor = useCallback((m: string, ids: number[]) =>
     expenses
       .filter(e => e.month === m && ids.includes(e.account_id))
-      .reduce((s, e) => s + Number(e.amount), 0);
+      .reduce((s, e) => s + Number(e.amount), 0),
+  [expenses]);
 
-  const chartTotals = chartMonths.map(m => ({ month: m, total: totalFor(m, shownIds) }));
-  const max = Math.max(...chartTotals.map(t => t.total), 1);
-  const peak = chartTotals.reduce((p, t) => t.total > p.total ? t : p, chartTotals[0]);
-  const withData = chartTotals.filter(t => t.total > 0);
-  const average = withData.length ? withData.reduce((s, t) => s + t.total, 0) / withData.length : 0;
+  const chartTotals = useMemo(
+    () => chartMonths.map(m => ({ month: m, total: totalFor(m, shownIds) })),
+    [chartMonths, totalFor, shownIds],
+  );
+  const max = useMemo(() => Math.max(...chartTotals.map(t => t.total), 1), [chartTotals]);
+  const peak = useMemo(
+    () => chartTotals.reduce((p, t) => t.total > p.total ? t : p, chartTotals[0]),
+    [chartTotals],
+  );
+  const withData = useMemo(() => chartTotals.filter(t => t.total > 0), [chartTotals]);
+  const average = useMemo(
+    () => withData.length ? withData.reduce((s, t) => s + t.total, 0) / withData.length : 0,
+    [withData],
+  );
   const currentKey = chartMonths[chartMonths.length - 1];
 
-  const uploadedCount = chosenMonths.reduce(
-    (n, m) => n + shownAccounts.filter(a => expenses.find(e => e.account_id === a.id && e.month === m)).length,
-    0
+  const uploadedCount = useMemo(
+    () => chosenMonths.reduce(
+      (n, m) => n + shownAccounts.filter(a => expenses.find(e => e.account_id === a.id && e.month === m)).length,
+      0,
+    ),
+    [chosenMonths, shownAccounts, expenses],
   );
 
   const monthIndex = pickableMonths.indexOf(currentMonth);
@@ -83,19 +108,22 @@ export default function HistoricoView({ user, allUsers, isActive, showToast }: P
     if (next) { setCurrentMonth(next); setShowAll(false); }
   }
 
-  function handleSaved() {
+  const handleSaved = useCallback((saved: Expense | null) => {
     showToast('Guardado');
     setModal(null);
-    fetchData();
-  }
+    if (saved) upsertExpenseInCache(qc, saved);
+    else qc.invalidateQueries({ queryKey: ['expenses'] });
+  }, [showToast, qc]);
 
-  function handleDeleted() {
+  const handleDeleted = useCallback((id: number) => {
     showToast('Eliminado');
     setModal(null);
-    fetchData();
-  }
+    removeExpenseFromCache(qc, id);
+  }, [showToast, qc]);
 
-  if (loading) return <div className="gutter"><main className="inner single" /></div>;
+  const closeModal = useCallback(() => setModal(null), []);
+
+  if (loading) return <BillGridSkeleton title="Histórico" />;
 
   return (
     <>
@@ -203,6 +231,7 @@ export default function HistoricoView({ user, allUsers, isActive, showToast }: P
                     const author = expense ? allUsers.find(u => u.id === expense.author_id) : undefined;
                     return (
                       <HistBillCard key={account.id} account={account} expense={expense} author={author}
+                        profilesLoading={profilesLoading}
                         onClick={() => setModal({ accountId: account.id, month: m })} />
                     );
                   })}
@@ -212,22 +241,27 @@ export default function HistoricoView({ user, allUsers, isActive, showToast }: P
           </div>
         </main>
       </div>
-      <ExpenseModal
-        accountId={modal?.accountId ?? null}
-        month={modal?.month ?? null}
-        accounts={accounts}
-        expenses={expenses}
-        user={user}
-        onSaved={handleSaved}
-        onDeleted={handleDeleted}
-        onClose={() => setModal(null)}
-      />
+      {user && mountModal && (
+        <ExpenseModal
+          accountId={modal?.accountId ?? null}
+          month={modal?.month ?? null}
+          accounts={accounts}
+          expenses={expenses}
+          user={user}
+          onSaved={handleSaved}
+          onDeleted={handleDeleted}
+          onClose={closeModal}
+          showToast={showToast}
+        />
+      )}
     </>
   );
 }
 
-function HistBillCard({ account, expense, author, onClick }: {
-  account: Account; expense: Expense | undefined; author: User | undefined; onClick: () => void;
+export default memo(HistoricoView);
+
+function HistBillCard({ account, expense, author, profilesLoading, onClick }: {
+  account: Account; expense: Expense | undefined; author: User | undefined; profilesLoading: boolean; onClick: () => void;
 }) {
   if (!expense) {
     return (
@@ -250,7 +284,7 @@ function HistBillCard({ account, expense, author, onClick }: {
       onClick={onClick}>
       <span className="bill-media" data-user={!expense.photo_url ? author?.username : undefined}>
         {expense.photo_url
-          ? <img src={expense.photo_url} alt="" />
+          ? <Image src={expense.photo_url} alt="" fill sizes="(min-width: 720px) 220px, 45vw" loading="lazy" decoding="async" />
           : <svg className="fill" aria-hidden="true"><use href="#i-heart" /></svg>}
       </span>
       <span className="bill-body">
@@ -260,12 +294,7 @@ function HistBillCard({ account, expense, author, onClick }: {
         </span>
         <span className="bill-amount">{Format.money(Number(expense.amount))}</span>
         <span className="bill-by">
-          {author && (
-            <svg className="avatar" data-user={author.username} viewBox="0 0 120 120" aria-hidden="true">
-              <use href={`#${author.face}`} />
-            </svg>
-          )}
-          <span>Subida por <b>{author?.display_name}</b> · {Format.dayMonth(expense.date)}</span>
+          <ByLine prefix="Subida por" author={author} loading={profilesLoading} date={expense.date} />
         </span>
       </span>
     </button>

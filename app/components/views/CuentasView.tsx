@@ -1,13 +1,22 @@
 'use client';
 
-import { useState, useEffect, useMemo, useRef } from 'react';
+import Image from 'next/image';
+import { memo, useState, useMemo, useCallback } from 'react';
+import dynamic from 'next/dynamic';
 import type { Account, Expense, User } from '../../lib/types';
 import { Format } from '../../lib/format';
-import { getAccounts, getExpenses, deleteExpense } from '../../lib/services';
-import ExpenseModal from '../ExpenseModal';
+import { useQueryClient } from '@tanstack/react-query';
+import { useAccounts, useExpenses, upsertExpenseInCache, removeExpenseFromCache } from '../../lib/queries';
+import { useEver } from '../../lib/hooks';
+import ByLine from '../ByLine';
+import { BillGridSkeleton } from '../Skeletons';
+
+// Los modales no se ven al inicio: su codigo se carga la primera vez que se abren.
+const ExpenseModal = dynamic(() => import('../ExpenseModal'));
+const ExpenseDetailModal = dynamic(() => import('../ExpenseDetailModal'));
 
 interface Props {
-  user: User;
+  user: User | null;
   allUsers: User[];
   isActive: boolean;
   showToast: (msg: string) => void;
@@ -15,47 +24,55 @@ interface Props {
 
 interface ModalTarget { accountId: number; month: string }
 
-export default function CuentasView({ user, allUsers, isActive, showToast }: Props) {
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [loading, setLoading] = useState(true);
+function CuentasView({ user, allUsers, isActive, showToast }: Props) {
+  const qc = useQueryClient();
   const [modal, setModal] = useState<ModalTarget | null>(null);
   const [detailId, setDetailId] = useState<number | null>(null);
   const month = useMemo(() => Format.monthKey(new Date()), []);
+  const monthList = useMemo(() => [month], [month]);
+  const accountsQuery = useAccounts(isActive);
+  const expensesQuery = useExpenses(monthList, isActive);
+  const accounts = useMemo(() => accountsQuery.data ?? [], [accountsQuery.data]);
+  const expenses = useMemo(() => expensesQuery.data ?? [], [expensesQuery.data]);
+  const loading = accountsQuery.isPending || expensesQuery.isPending;
+  const profilesLoading = !user;
+  const mountEditModal = useEver(modal !== null);
+  const mountDetailModal = useEver(detailId !== null);
 
-  async function fetchData() {
-    const [accs, exps] = await Promise.all([getAccounts(), getExpenses([month])]);
-    setAccounts(accs);
-    setExpenses(exps);
-    setLoading(false);
-  }
+  const active = useMemo(() => accounts.filter(a => a.active), [accounts]);
+  const total = useMemo(
+    () => expenses
+      .filter(e => active.some(a => a.id === e.account_id))
+      .reduce((s, e) => s + Number(e.amount), 0),
+    [expenses, active],
+  );
+  const uploaded = useMemo(
+    () => active.filter(a => expenses.some(e => e.account_id === a.id)).length,
+    [active, expenses],
+  );
 
-  useEffect(() => {
-    if (isActive) fetchData();
-  }, [isActive]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const active = accounts.filter(a => a.active);
-  const total = expenses
-    .filter(e => active.some(a => a.id === e.account_id))
-    .reduce((s, e) => s + Number(e.amount), 0);
-
-  function handleSaved() {
+  const handleSaved = useCallback((saved: Expense | null) => {
     const acc = accounts.find(a => a.id === modal?.accountId);
-    const exp = expenses.find(e => e.account_id === modal?.accountId);
-    const amount = exp ? `: ${Format.money(Number(exp.amount))}` : '';
+    const amount = saved ? `: ${Format.money(Number(saved.amount))}` : '';
     showToast(`${acc?.name ?? ''}${amount} guardado`);
     setModal(null);
-    fetchData();
-  }
+    if (saved) upsertExpenseInCache(qc, saved);
+    else qc.invalidateQueries({ queryKey: ['expenses'] });
+  }, [accounts, modal, showToast, qc]);
 
-  function handleDeleted() {
+  const handleDeleted = useCallback((id: number) => {
     const acc = accounts.find(a => a.id === modal?.accountId);
     showToast(`${acc?.name ?? 'Cuenta'} quitada`);
     setModal(null);
-    fetchData();
-  }
+    removeExpenseFromCache(qc, id);
+  }, [accounts, modal, showToast, qc]);
 
-  if (loading) return <div className="gutter"><main className="inner single" /></div>;
+  const closeModal = useCallback(() => setModal(null), []);
+  const closeDetail = useCallback(() => setDetailId(null), []);
+  const editFromDetail = useCallback((id: number) => { setDetailId(null); setModal({ accountId: id, month }); }, [month]);
+  const deletedFromDetail = useCallback((id: number) => removeExpenseFromCache(qc, id), [qc]);
+
+  if (loading) return <BillGridSkeleton title={`Cuentas de ${Format.monthName(month)}`} />;
 
   return (
     <>
@@ -65,7 +82,7 @@ export default function CuentasView({ user, allUsers, isActive, showToast }: Pro
             <div>
               <h1>Cuentas de {Format.monthName(month)}</h1>
               <p className="band-note">
-                {active.filter(a => expenses.find(e => e.account_id === a.id)).length} de {active.length} subidas
+                {uploaded} de {active.length} subidas
                 {' · '}Total {Format.money(total)}
               </p>
             </div>
@@ -84,6 +101,7 @@ export default function CuentasView({ user, allUsers, isActive, showToast }: Pro
               const author = expense ? allUsers.find(u => u.id === expense.author_id) : undefined;
               return (
                 <BillCard key={account.id} account={account} expense={expense} author={author}
+                  profilesLoading={profilesLoading}
                   onClick={expense
                     ? () => setDetailId(account.id)
                     : () => setModal({ accountId: account.id, month })} />
@@ -92,35 +110,44 @@ export default function CuentasView({ user, allUsers, isActive, showToast }: Pro
           </div>
         </main>
       </div>
-      <ExpenseModal
-        accountId={modal?.accountId ?? null}
-        month={modal?.month ?? null}
-        accounts={accounts}
-        expenses={expenses}
-        user={user}
-        onSaved={handleSaved}
-        onDeleted={handleDeleted}
-        onClose={() => setModal(null)}
-      />
-      <ExpenseDetailModal
-        accountId={detailId}
-        accounts={accounts}
-        expenses={expenses}
-        allUsers={allUsers}
-        month={month}
-        onEdit={id => { setDetailId(null); setModal({ accountId: id, month }); }}
-        onDeleted={() => fetchData()}
-        onClose={() => setDetailId(null)}
-        showToast={showToast}
-      />
+      {user && mountEditModal && (
+        <ExpenseModal
+          accountId={modal?.accountId ?? null}
+          month={modal?.month ?? null}
+          accounts={accounts}
+          expenses={expenses}
+          user={user}
+          onSaved={handleSaved}
+          onDeleted={handleDeleted}
+          onClose={closeModal}
+          showToast={showToast}
+        />
+      )}
+      {mountDetailModal && (
+        <ExpenseDetailModal
+          accountId={detailId}
+          accounts={accounts}
+          expenses={expenses}
+          allUsers={allUsers}
+          profilesLoading={profilesLoading}
+          month={month}
+          onEdit={editFromDetail}
+          onDeleted={deletedFromDetail}
+          onClose={closeDetail}
+          showToast={showToast}
+        />
+      )}
     </>
   );
 }
 
-function BillCard({ account, expense, author, onClick }: {
+export default memo(CuentasView);
+
+function BillCard({ account, expense, author, profilesLoading, onClick }: {
   account: Account;
   expense: Expense | undefined;
   author: User | undefined;
+  profilesLoading: boolean;
   onClick: () => void;
 }) {
   if (!expense) {
@@ -144,7 +171,7 @@ function BillCard({ account, expense, author, onClick }: {
       onClick={onClick}>
       <span className="bill-media" data-user={!expense.photo_url ? author?.username : undefined}>
         {expense.photo_url
-          ? <img src={expense.photo_url} alt="" />
+          ? <Image src={expense.photo_url} alt="" fill sizes="(min-width: 720px) 220px, 45vw" loading="lazy" decoding="async" />
           : <svg className="fill" aria-hidden="true"><use href="#i-heart" /></svg>}
       </span>
       <span className="bill-body">
@@ -154,105 +181,9 @@ function BillCard({ account, expense, author, onClick }: {
         </span>
         <span className="bill-amount">{Format.money(Number(expense.amount))}</span>
         <span className="bill-by">
-          {author && (
-            <svg className="avatar" data-user={author.username} viewBox="0 0 120 120" aria-hidden="true">
-              <use href={`#${author.face}`} />
-            </svg>
-          )}
-          <span>Subida por <b>{author?.display_name}</b> · {Format.dayMonth(expense.date)}</span>
+          <ByLine prefix="Subida por" author={author} loading={profilesLoading} date={expense.date} />
         </span>
       </span>
     </button>
-  );
-}
-
-/* ---- ExpenseDetailModal ---- */
-function ExpenseDetailModal({ accountId, accounts, expenses, allUsers, month, onEdit, onDeleted, onClose, showToast }: {
-  accountId: number | null;
-  accounts: Account[];
-  expenses: Expense[];
-  allUsers: User[];
-  month: string;
-  onEdit: (accountId: number) => void;
-  onDeleted: () => void;
-  onClose: () => void;
-  showToast: (msg: string) => void;
-}) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const [confirming, setConfirming] = useState(false);
-  const account = accountId !== null ? accounts.find(a => a.id === accountId) : undefined;
-  const expense = accountId !== null ? expenses.find(e => e.account_id === accountId) : undefined;
-  const author = expense ? allUsers.find(u => u.id === expense.author_id) : undefined;
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (accountId !== null) {
-      setConfirming(false);
-      dialog.showModal();
-      dialog.scrollTop = 0;
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [accountId]);
-
-  async function handleDelete() {
-    if (!expense || !account) return;
-    await deleteExpense(expense.id);
-    dialogRef.current?.close();
-    showToast(`${account.name} quitada`);
-    onDeleted();
-  }
-
-  return (
-    <dialog ref={dialogRef} aria-labelledby="expense-detail-title"
-      onClose={onClose}
-      onClick={e => { if (e.target === e.currentTarget) dialogRef.current?.close(); }}>
-      <div className="detail">
-        <div className="detail-head">
-          <h2 id="expense-detail-title">{account?.name}</h2>
-          <button className="icon-btn" type="button" aria-label="Cerrar"
-            onClick={() => dialogRef.current?.close()}>
-            <svg className="icon"><use href="#i-close" /></svg>
-          </button>
-        </div>
-        {expense && (
-          <>
-            <div className="detail-media" data-user={!expense.photo_url ? author?.username : undefined}>
-              {expense.photo_url
-                ? <img src={expense.photo_url} alt={account?.name} />
-                : <svg aria-hidden="true"><use href="#i-heart" /></svg>}
-            </div>
-            <p className="detail-desc">{Format.money(Number(expense.amount))}</p>
-            <div className="detail-meta">
-              <span className="detail-by">
-                {author && (
-                  <svg className="avatar" data-user={author.username} viewBox="0 0 120 120" aria-hidden="true">
-                    <use href={`#${author.face}`} />
-                  </svg>
-                )}
-                <span>Subida por <b>{author?.display_name}</b> · {Format.dayMonth(expense.date)}</span>
-              </span>
-              <span className="detail-status" data-done={true}>
-                <svg className="icon" aria-hidden="true"><use href="#i-check" /></svg>
-                {Format.capital(Format.monthLong(month))}
-              </span>
-            </div>
-            {!confirming ? (
-              <div className="detail-actions">
-                <button className="btn btn-danger" type="button" onClick={() => setConfirming(true)}>Borrar</button>
-                <button className="btn" type="button" onClick={() => { dialogRef.current?.close(); onEdit(expense.account_id); }}>Editar</button>
-              </div>
-            ) : (
-              <div className="detail-actions">
-                <p className="confirm-text" style={{ flex: '1 1 100%' }}>¿Quitar esta cuenta? No se puede deshacer.</p>
-                <button className="btn btn-ghost" type="button" onClick={() => setConfirming(false)}>No, conservar</button>
-                <button className="btn" type="button" onClick={handleDelete}>Sí, quitar</button>
-              </div>
-            )}
-          </>
-        )}
-      </div>
-    </dialog>
   );
 }

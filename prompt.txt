@@ -1,0 +1,4 @@
+1. optimiza: Las imágenes usan <img> sin loading="lazy" ni dimensiones.
+2. optimiza:  Mantenedor descarga todas las filas de gastos solo para contarlas.
+     - Problema: getExpenseAccountIds (services.ts:74-77) trae todas las filas y el conteo se hace en JS (MantenedorView.tsx:21-22).
+     - Recomendación: crear una vista o RPC con count(*) group by account_id, o usar select('account_id', { count: 'exact', head: true }) por cuenta.

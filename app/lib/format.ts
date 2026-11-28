@@ -31,3 +31,6 @@ export function getMonthDateRange(month: string) {
   const today = new Date();
   return { min: Format.isoDate(first), max: Format.isoDate(last < today ? last : today) };
 }
+
+/** Meses que muestra el grafico de Historico (y que se precargan). */
+export const CHART_MONTHS = 6;

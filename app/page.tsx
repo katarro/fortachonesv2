@@ -1,91 +1,113 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useSyncExternalStore } from 'react';
+import dynamic from 'next/dynamic';
+import { useQueryClient } from '@tanstack/react-query';
 import type { User } from './lib/types';
 import { type Route, ROUTES } from './lib/types';
-import { restoreSession, getAllProfiles, signOut } from './lib/services';
 import { Format } from './lib/format';
+import { restoreSession, getAllProfiles, signOut } from './lib/services';
+import { readStoredSession, subscribeNone, type StoredSession } from './lib/session';
+import { getRoute, getServerRoute, navigateTo, subscribeRoute } from './lib/route-store';
+import { useToast } from './components/Toast';
 import IconSprite from './components/IconSprite';
 import LoginView from './components/LoginView';
 import AppShell from './components/AppShell';
-import CuentasView from './components/views/CuentasView';
-import HistoricoView from './components/views/HistoricoView';
-import MantenedorView from './components/views/MantenedorView';
-import NiditoView from './components/views/NiditoView';
-import SuperduperView from './components/views/SuperduperView';
+import WarmUp from './components/WarmUp';
+import { useShoppingRealtime } from './lib/realtime';
+import { AccountListSkeleton, BillGridSkeleton, ShopListSkeleton } from './components/Skeletons';
+
+// Titulo de Cuentas para el esqueleto: depende de la fecha, asi que en el prerender usa un texto fijo
+// (Next no permite `new Date()` en el prerender de un Client Component) y en el cliente el mes actual.
+const clientMonthTitle = () => `Cuentas de ${Format.monthName(Format.monthKey(new Date()))}`;
+const serverMonthTitle = () => 'Cuentas';
+function CuentasFallback() {
+  const title = useSyncExternalStore(subscribeNone, clientMonthTitle, serverMonthTitle);
+  return <BillGridSkeleton title={title} />;
+}
+
+// Cada vista es su propio chunk y solo se renderiza en cliente (usan la fecha actual y datos del usuario);
+// el shell se prerenderiza con el esqueleto de la vista, que es el mismo que usa la vista al cargar datos.
+const CuentasView = dynamic(() => import('./components/views/CuentasView'), {
+  ssr: false,
+  loading: () => <CuentasFallback />,
+});
+const HistoricoView = dynamic(() => import('./components/views/HistoricoView'), {
+  ssr: false,
+  loading: () => <BillGridSkeleton title="Histórico" />,
+});
+const MantenedorView = dynamic(() => import('./components/views/MantenedorView'), {
+  ssr: false,
+  loading: () => <AccountListSkeleton title="Mantenedor de cuentas" />,
+});
+const NiditoView = dynamic(() => import('./components/views/NiditoView'), {
+  ssr: false,
+  loading: () => <BillGridSkeleton title="Nidito de amor" />,
+});
+const SuperduperView = dynamic(() => import('./components/views/SuperduperView'), {
+  ssr: false,
+  loading: () => <ShopListSkeleton title="Super duper" />,
+});
+
+const serverStoredSession = (): StoredSession => 'unknown';
 
 export default function FortachonesApp() {
+  const qc = useQueryClient();
+  const showToast = useToast();
+  const storedSession = useSyncExternalStore(subscribeNone, readStoredSession, serverStoredSession);
+  const route = useSyncExternalStore(subscribeRoute, getRoute, getServerRoute);
   const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
   const [allUsers, setAllUsers] = useState<User[]>([]);
-  const [route, setRoute] = useState<Route>('cuentas');
-  const [toast, setToast] = useState<{ msg: string; key: number } | null>(null);
+  const [sessionChecked, setSessionChecked] = useState(false);
+  const [warm, setWarm] = useState(false);
   const [notifKey, setNotifKey] = useState(0);
   const [openTaskId, setOpenTaskId] = useState<number | null>(null);
 
-  // Restore session on mount
+  // Restaura la sesion y perfiles en segundo plano: el shell ya esta pintado.
   useEffect(() => {
-    restoreSession().then(async profile => {
-      if (profile) {
-        setUser(profile);
-        const profiles = await getAllProfiles();
-        setAllUsers(profiles);
-      }
-      setLoading(false);
-    });
+    restoreSession()
+      .catch(() => null)
+      .then(session => {
+        if (session) {
+          setUser(session.user);
+          setAllUsers(session.allUsers);
+        }
+        setSessionChecked(true);
+      });
   }, []);
 
-  // Hash-based routing
-  useEffect(() => {
-    const sync = () => {
-      const hash = location.hash.slice(1) as Route;
-      setRoute(ROUTES.includes(hash) ? hash : 'cuentas');
-    };
-    window.addEventListener('hashchange', sync);
-    sync();
-    return () => window.removeEventListener('hashchange', sync);
-  }, []);
-
-  // Toast
-  const showToast = useCallback((msg: string) => {
-    setToast({ msg, key: Date.now() });
-  }, []);
-
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3200);
-    return () => clearTimeout(t);
-  }, [toast?.key]); // eslint-disable-line
-
-  // Show toast on login
-  async function handleLogin(profile: User) {
+  const handleLogin = useCallback(async (profile: User) => {
     const profiles = await getAllProfiles();
     setAllUsers(profiles);
     setUser(profile);
     // notifications loaded in AppShell via notifKey — trigger refresh
     setNotifKey(k => k + 1);
     showToast(`Hola, ${profile.display_name}`);
-  }
+  }, [showToast]);
 
-  function navigate(r: Route) {
-    location.hash = r;
-    setRoute(r);
-  }
+  const navigate = useCallback((r: Route) => navigateTo(r), []);
 
-  async function handleLogout() {
+  const handleLogout = useCallback(async () => {
     await signOut();
     setUser(null);
     setAllUsers([]);
-  }
+    setWarm(false);
+    qc.clear();
+  }, [qc]);
 
-  function handleOpenTask(taskId: number) {
-    navigate('nidito');
+  const handleOpenTask = useCallback((taskId: number) => {
+    navigateTo('nidito');
     setOpenTaskId(taskId);
-  }
+  }, []);
 
-  if (loading) return null;
+  const handleTaskOpened = useCallback(() => setOpenTaskId(null), []);
+  const handleNotifChange = useCallback(() => setNotifKey(k => k + 1), []);
+  const handleWarm = useCallback(() => setWarm(true), []);
+  useShoppingRealtime(!!user);
 
-  if (!user) {
+  // El login solo aparece cuando se sabe que no hay sesion (evita parpadeo para usuarios con sesion guardada).
+  const showLogin = !user && (sessionChecked || storedSession === 'no');
+  if (showLogin) {
     return (
       <>
         <IconSprite />
@@ -93,6 +115,9 @@ export default function FortachonesApp() {
       </>
     );
   }
+
+  // Con sesion guardada las consultas pueden salir ya (supabase-js espera su propia init); no hace falta esperar perfiles.
+  const dataReady = !!user || storedSession === 'yes';
 
   return (
     <>
@@ -109,33 +134,30 @@ export default function FortachonesApp() {
       >
         {ROUTES.map(r => (
           <div key={r} id={`view-${r}`} hidden={r !== route}>
-            {r === 'cuentas' && (
-              <CuentasView user={user} allUsers={allUsers} isActive={route === 'cuentas'} showToast={showToast} />
+            {(r === route || warm) && r === 'cuentas' && (
+              <CuentasView user={user} allUsers={allUsers} isActive={dataReady && route === 'cuentas'} showToast={showToast} />
             )}
-            {r === 'historico' && (
-              <HistoricoView user={user} allUsers={allUsers} isActive={route === 'historico'} showToast={showToast} />
+            {(r === route || warm) && r === 'historico' && (
+              <HistoricoView user={user} allUsers={allUsers} isActive={dataReady && route === 'historico'} showToast={showToast} />
             )}
-            {r === 'mantenedor' && (
-              <MantenedorView isActive={route === 'mantenedor'} showToast={showToast} />
+            {(r === route || warm) && r === 'mantenedor' && (
+              <MantenedorView isActive={dataReady && route === 'mantenedor'} showToast={showToast} />
             )}
-            {r === 'nidito' && (
+            {(r === route || warm) && r === 'nidito' && (
               <NiditoView
-                user={user} allUsers={allUsers} isActive={route === 'nidito'}
-                initialOpenTaskId={openTaskId} onTaskOpened={() => setOpenTaskId(null)}
-                onNotifChange={() => setNotifKey(k => k + 1)}
+                user={user} allUsers={allUsers} isActive={dataReady && route === 'nidito'}
+                initialOpenTaskId={openTaskId} onTaskOpened={handleTaskOpened}
+                onNotifChange={handleNotifChange}
                 showToast={showToast}
               />
             )}
-            {r === 'superduper' && (
-              <SuperduperView user={user} allUsers={allUsers} isActive={route === 'superduper'} showToast={showToast} />
+            {(r === route || warm) && r === 'superduper' && (
+              <SuperduperView user={user} allUsers={allUsers} isActive={dataReady && route === 'superduper'} showToast={showToast} />
             )}
           </div>
         ))}
       </AppShell>
-
-      {toast && (
-        <div className="toast" role="status" aria-live="polite">{toast.msg}</div>
-      )}
+      <WarmUp enabled={!!user} onWarm={handleWarm} />
     </>
   );
 }

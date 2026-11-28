@@ -4,6 +4,7 @@ import { useRef, useEffect, useCallback, useState } from 'react';
 import type { Account, Expense, User } from '../lib/types';
 import { Format, getMonthDateRange } from '../lib/format';
 import { upsertExpense, deleteExpense } from '../lib/services';
+import { photoErrorMessage } from '../lib/photos';
 import PhotoField, { type PhotoFieldRef } from './PhotoField';
 
 interface Props {
@@ -12,12 +13,13 @@ interface Props {
   accounts: Account[];
   expenses: Expense[];
   user: User;
-  onSaved: () => void;
-  onDeleted: () => void;
+  onSaved: (expense: Expense | null) => void;
+  onDeleted: (id: number) => void;
   onClose: () => void;
+  showToast: (msg: string) => void;
 }
 
-export default function ExpenseModal({ accountId, month, accounts, expenses, user, onSaved, onDeleted, onClose }: Props) {
+export default function ExpenseModal({ accountId, month, accounts, expenses, user, onSaved, onDeleted, onClose, showToast }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const photoRef = useRef<PhotoFieldRef>(null);
   const amountRef = useRef<HTMLInputElement>(null);
@@ -33,7 +35,6 @@ export default function ExpenseModal({ accountId, month, accounts, expenses, use
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (isOpen) {
-      setConfirming(false);
       dialog.showModal();
       const { min, max } = getMonthDateRange(month!);
       if (amountRef.current) amountRef.current.value = existing ? String(existing.amount) : '';
@@ -46,10 +47,11 @@ export default function ExpenseModal({ accountId, month, accounts, expenses, use
     } else if (dialog.open) {
       dialog.close();
     }
-  }, [isOpen, existing, month]);
+  }, [isOpen, existing?.id, month]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleClose = useCallback(() => {
     photoRef.current?.reset();
+    setConfirming(false);
     onClose();
   }, [onClose]);
 
@@ -57,9 +59,10 @@ export default function ExpenseModal({ accountId, month, accounts, expenses, use
     if (!existing) return;
     setSaving(true);
     try {
-      await deleteExpense(existing.id);
+      const ok = await deleteExpense(existing.id);
+      if (!ok) return;
       dialogRef.current?.close();
-      onDeleted();
+      onDeleted(existing.id);
     } finally {
       setSaving(false);
     }
@@ -72,17 +75,21 @@ export default function ExpenseModal({ accountId, month, accounts, expenses, use
     try {
       const amount = Number(amountRef.current?.value);
       const date = dateRef.current?.value ?? '';
-      await upsertExpense({
+      const photo = photoRef.current;
+      const saved = await upsertExpense({
         accountId,
         month,
         amount,
         date,
-        photoUrl: photoRef.current?.value ?? null,
+        // undefined = foto sin cambios (no se reescribe ni se vuelve a subir)
+        photoUrl: photo?.dirty ? await photo.resolve() : undefined,
         authorId: user.id,
         existingId: existing?.id,
       });
       dialogRef.current?.close();
-      onSaved();
+      onSaved(saved);
+    } catch (err) {
+      showToast(photoErrorMessage(err));
     } finally {
       setSaving(false);
     }
