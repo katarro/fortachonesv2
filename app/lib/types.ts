@@ -43,7 +43,7 @@ export interface TaskComment {
   pending?: boolean;
 }
 
-export type NotificationType = 'task_created' | 'task_done' | 'expense_created' | 'shopping_added' | 'comment_created';
+export type NotificationType = 'task_created' | 'task_done' | 'expense_created' | 'shopping_added' | 'comment_created' | 'game_invite';
 
 export interface NotificationPayload {
   title: string;

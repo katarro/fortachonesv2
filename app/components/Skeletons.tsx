@@ -88,3 +88,33 @@ export function AccountListSkeleton({ count = 5, title }: { count?: number; titl
     </div>
   );
 }
+
+/** Carrera de toques (/juego-1): topbar, dos carriles y zona de toque. */
+export function TapRaceSkeleton() {
+  return (
+    <div aria-busy="true" aria-label="Cargando">
+      <header className="topbar gutter">
+        <div className="inner">
+          <span className="icon-btn sk-block" aria-hidden="true" />
+          <div className="brand">Carrera de toques</div>
+          <span />
+        </div>
+      </header>
+      <BandSkeleton />
+      <div className="gutter">
+        <main className="inner single race" aria-hidden="true">
+          {[0, 1].map(i => (
+            <div key={i} className="race-lane">
+              <span className="avatar race-avatar sk-block" />
+              <span className="race-lane-body">
+                <span className="sk-line w-40" />
+                <span className="sk-line w-80" />
+              </span>
+            </div>
+          ))}
+          <div className="race-pad sk-block" />
+        </main>
+      </div>
+    </div>
+  );
+}

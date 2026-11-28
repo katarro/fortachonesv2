@@ -8,7 +8,7 @@ export interface PushPayload {
   url: string;
   tag: string;
   /** Vista a abrir al tocar (el SW la usa con la ventana ya abierta). */
-  route: 'nidito' | 'cuentas' | 'superduper';
+  route: 'nidito' | 'cuentas' | 'superduper' | null;
   taskId: number | null;
   /** 'comments' = al abrir la tarea enfoca la caja de comentarios. */
   focus?: 'comments';
@@ -48,7 +48,7 @@ export function buildPayload(authorName: string, title: string, taskId: number):
  * segun el tipo (nunca se confia en una URL enviada por el cliente).
  */
 export function buildTypedPayload(
-  type: 'task_done' | 'expense_created' | 'shopping_added' | 'comment_created',
+  type: 'task_done' | 'expense_created' | 'shopping_added' | 'comment_created' | 'game_invite',
   refId: string,
   taskId: number | null,
   body: string,
@@ -72,6 +72,9 @@ export function buildTypedPayload(
     case 'shopping_added':
       // Tag unico: varias altas seguidas se reemplazan en una sola notificacion.
       return { title: 'Super duper', body: text, route: 'superduper', taskId: null, url: '/#superduper', tag: 'shopping' };
+    case 'game_invite':
+      // Ruta real fuera de la SPA de hash: no hay vista que abrir por mensaje, el SW navega a la URL.
+      return { title: 'Carrera de toques', body: text, route: null, taskId: null, url: '/juego-1', tag: 'game-invite' };
   }
 }
 

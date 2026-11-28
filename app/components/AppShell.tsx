@@ -1,7 +1,10 @@
 'use client';
 
 import { useState, useEffect, useRef, useSyncExternalStore } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import type { Notification, User } from '../lib/types';
+import { saveReturnHash } from '../lib/game-nav';
 import { type Route, ROUTES } from '../lib/types';
 import { Format } from '../lib/format';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -29,6 +32,7 @@ const NOTIF_SECTION: Record<string, string> = {
   expense_created: 'Cuentas',
   shopping_added: 'Super duper',
   comment_created: 'Nidito de amor',
+  game_invite: 'Juego',
 };
 
 export default function AppShell({ user, allUsers, route, notifKey, onNavigate, onLogout, onOpenTask, showToast, children }: Props) {
@@ -36,6 +40,7 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
   const [notifOpen, setNotifOpen] = useState(false);
   const isDark = useSyncExternalStore(subscribeTheme, getIsDark, getServerIsDark);
   const push = usePush(user);
+  const router = useRouter();
   const viewsRef = useRef<HTMLDivElement>(null);
   const routeRef = useRef(route);
   const notifDialogRef = useRef<HTMLDialogElement>(null);
@@ -216,6 +221,10 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
     if (notif.task_id) onOpenTask(notif.task_id, notif.type === 'comment_created' ? 'comments' : null);
     else if (notif.type === 'expense_created') onNavigate('cuentas');
     else if (notif.type === 'shopping_added') onNavigate('superduper');
+    else if (notif.type === 'game_invite') {
+      saveReturnHash();
+      router.push('/juego-1');
+    }
     refreshNotifs();
   }
 
@@ -281,7 +290,7 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
 
       {/* Nav drawer */}
       <dialog id="nav-drawer" ref={navDialogRef} aria-label="Menú de navegación"
-        onClick={e => { if ((e.target as Element) === e.currentTarget || (e.target as Element).closest('[data-tab], #logout-btn')) navDialogRef.current?.close(); }}>
+        onClick={e => { if ((e.target as Element) === e.currentTarget || (e.target as Element).closest('[data-tab], [data-close], #logout-btn')) navDialogRef.current?.close(); }}>
         <div className="drawer">
           <div className="drawer-head">
             <div className="brand"><svg aria-hidden="true"><use href="#i-heart"/></svg>Fortachones</div>
@@ -314,6 +323,10 @@ export default function AppShell({ user, allUsers, route, notifKey, onNavigate, 
                 {label}
               </a>
             ))}
+          </nav>
+          {/* Ruta real fuera de la SPA de hash: no forma parte de ROUTES, swipe ni page-dots. */}
+          <nav className="drawer-nav drawer-games" aria-label="Juegos">
+            <Link href="/juego-1" data-close onClick={saveReturnHash}>Carrera de toques</Link>
           </nav>
           <div className="drawer-foot">
             <button className="drawer-action" type="button" onClick={toggleTheme}>

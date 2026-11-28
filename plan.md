@@ -1,128 +1,112 @@
-# Plan: Calculadora de gastos proporcional al sueldo
+# Plan: Juego "Carrera de toques" en `/juego-1`
 
 ## 1. Alcance y supuestos
-- Entra: vista `calculadora` (a la izquierda de Mantenedor), sueldos compartidos en Supabase (`salaries`), modal "Editar sueldos", input reactivo "Monto a repartir" con reparto exacto en pesos, Realtime de sueldos, `docs/calculator-setup.md`, script de verificación numérica.
-- No entra: historial de sueldos, guardar los repartos calculados, push/notificaciones de cambios de sueldo (dato sensible; no se notifica), más de 2 personas.
-- Supuestos: solo existen 2 perfiles (`fortachon`, `fortachona`) y son los únicos usuarios autenticados; `profiles.id = auth.users.id` (uuid, ver docs/comments-setup.md). No hay CLAUDE.md ni suite de tests; Node 24 ejecuta `.ts` sin build (type stripping).
-- **Discrepancia del ejemplo**: 1.500.000 / 2.700.000 = 55,56 %, no 55 %. El reparto exacto de 100.000 es 55.556 / 44.444. El ejemplo del usuario (55.000 / 45.000) solo sale si el % se redondea a entero antes de repartir. Por defecto se sigue el ejemplo (D1), con una constante para cambiarlo.
-- Árbol de trabajo con cambios sin commitear (feature comentarios): no revertir ni reformatear esos archivos.
+- Entra: ruta real `app/juego-1/` (fuera de la SPA de hash), enlace en el drawer, botón volver, juego simultáneo de 2 por Supabase Realtime (Presence + Broadcast), lógica pura + script node, invitación por push `game_invite` (fase 3, separable), ajuste de `sw.js` para rutas reales.
+- No entra: tabla `game_scores` (v2, ver §7), sonido, >2 jugadores, varias salas, reanudar una partida cortada, anti-trampa en servidor, refactor de `page.tsx`.
+- Supuestos (verificar): `notifications.type` es `text` sin CHECK (docs/push-setup.md solo hace `add column type text`); si hay CHECK, el implementer lo anota en `docs/game-setup.md` (sin ejecutar SQL). Canal Realtime público (no `private`), basta con estar autenticado. Node 24 (type stripping) para el script. Límite Realtime plan Free ≈100 msg/s por proyecto: el diseño usa ≤20 msg/s.
+- Hechos del código: `layout.tsx` solo pone `Providers` (QueryClient + Toast); `AppShell`, `IconSprite`, la sesión (`restoreSession`), el tema (`data-theme` lo aplica un efecto de AppShell) y el registro del SW viven en `app/page.tsx`. En `/juego-1` hay que montar `IconSprite`, aplicar el tema y resolver la sesión por cuenta propia.
 
-## 2. Navegación
-- Orden final de `ROUTES` (types.ts): `calculadora, mantenedor, historico, cuentas, nidito, superduper`. Ruta por defecto sigue `cuentas`.
-- `route-store.ts`, swipe de AppShell, page-dots y el mensaje `navigate` del SW usan `ROUTES` y no se tocan: el swipe a la derecha desde Mantenedor abre Calculadora; `/#calculadora` funciona como enlace directo.
-- AppShell: agregar `['calculadora','Calculadora']` como primer ítem de la lista del drawer (está escrita a mano, no deriva de ROUTES).
-- page.tsx: `dynamic(() => import('./components/views/CalculadoraView'), { ssr:false, loading: () => <BillGridSkeleton count={2} title="Calculadora" /> })` y su rama en el `ROUTES.map` (`user`, `allUsers`, `isActive`, `showToast`).
-- Ícono: no se agrega. El drawer no usa íconos; los avatares `face-a`/`face-b` del sprite cubren las tarjetas.
+## 2. Archivos
+Crear:
+- `app/juego-1/page.tsx` (Server Component): `export const metadata` (title "Carrera de toques · Fortachones", description). Renderiza `<TapRaceRoute/>`. Sin datos dinámicos: se prerenderiza (cacheComponents).
+- `app/components/game/TapRaceRoute.tsx` ('use client'): `IconSprite`, efecto de tema (`getIsDark/subscribeTheme`, igual que AppShell), `dynamic(() => import('./TapRaceView'), { ssr:false, loading: TapRaceSkeleton })` (mismo patrón que las vistas de `page.tsx`; `ssr:false` no se permite en Server Components).
+- `app/components/game/TapRaceView.tsx`: guard de sesión + pantallas (lobby, cuenta, juego, resultado). Usa `useGameSession` y `useTapRace`.
+- `app/components/game/RaceLane.tsx`: barra de progreso con avatar grande (`svg.avatar[data-user]` + `<use href="#face-x">`), nombre y contador.
+- `app/components/Skeletons.tsx` (modificar): `TapRaceSkeleton` con `.sk-block/.sk-line` (topbar, 2 carriles, zona de toque).
+- `app/lib/tap-race.ts` (puro, sin imports de valor): constantes, tipos, `reducer`, `decideWinner`, `progressPct`, `pickHost`.
+- `app/lib/clock-sync.ts` (puro): `offsetFromSample`, `bestOffset`, `toLocalTime`.
+- `app/lib/use-tap-race.ts` ('use client'): canal, Presence, Broadcast, throttle, timers, wake lock, visibilidad. Única pieza con efectos.
+- `app/lib/use-game-session.ts`: `readStoredSession` + `restoreSession` → `{ status:'checking'|'in'|'out', user, partner }`.
+- `scripts/check-tap-race.mjs`: asserts sobre `tap-race.ts` y `clock-sync.ts`.
+- `docs/game-setup.md`: cómo probar con 2 dispositivos, límites Realtime, SQL opcional `game_scores` (v2, no ejecutar).
+Modificar:
+- `app/components/AppShell.tsx`: enlace "Carrera de toques" en el drawer (bloque aparte bajo `.drawer-nav`, sin `data-tab`), cierre del dialog incluyendo ese enlace; fase 3: `NOTIF_SECTION.game_invite = 'Juego'` y en `handleNotifClick` `router.push('/juego-1')`.
+- `app/globals.css`: estilos `.race-*` con tokens existentes (`--red`, `--purple`, `--*-soft`, `--surface`, `--line`).
+- `public/sw.js`, `app/lib/types.ts`, `app/lib/push-server.ts`, `app/api/push/notify/route.ts`: fase 3 (§4.4).
+- NO tocar `ROUTES`, `route-store.ts`, page-dots ni el swipe.
 
-## 3. Datos (recomendado: tabla `salaries`)
-- Tabla en Supabase: ambos celulares ven lo mismo, se protege con RLS y tiene Realtime. Columna en `profiles`: depende de una RLS de profiles que no está en el repo y expone el sueldo en cada `select('*')` de perfiles (getAllProfiles), así que se descarta. localStorage: no se sincroniza entre los dos celulares, así que se descarta.
-- Permisos: ambos leen y editan ambos sueldos (D2), porque el modal edita los dos. Se guarda `updated_by` para saber quién cambió cada uno.
-- SQL idempotente para `docs/calculator-setup.md` (incluir también la verificación con `pg_policies` y `pg_publication_tables` y la prueba manual, igual que comments-setup.md):
-```sql
-create table if not exists public.salaries (
-  user_id uuid primary key references auth.users(id) on delete cascade,
-  amount bigint not null default 0 constraint salaries_amount_range check (amount between 0 and 999999999),
-  updated_by uuid default auth.uid() references auth.users(id) on delete set null,
-  updated_at timestamptz not null default now()
-);
-alter table public.salaries enable row level security;
-revoke all on public.salaries from anon;
-drop policy if exists "salaries_select_couple" on public.salaries;
-create policy "salaries_select_couple" on public.salaries for select to authenticated
-  using (exists (select 1 from public.profiles p where p.id = (select auth.uid())));
-drop policy if exists "salaries_insert_couple" on public.salaries;
-create policy "salaries_insert_couple" on public.salaries for insert to authenticated
-  with check (exists (select 1 from public.profiles p where p.id = (select auth.uid()))
-    and exists (select 1 from public.profiles p where p.id = salaries.user_id)
-    and updated_by = (select auth.uid()));
-drop policy if exists "salaries_update_couple" on public.salaries;
-create policy "salaries_update_couple" on public.salaries for update to authenticated
-  using (exists (select 1 from public.profiles p where p.id = (select auth.uid())))
-  with check (exists (select 1 from public.profiles p where p.id = salaries.user_id)
-    and updated_by = (select auth.uid()));
--- Sin policy DELETE. Variante D2 "cada uno el suyo": agregar `and user_id = (select auth.uid())` en insert/update.
-do $$ begin
-  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime'
-                 and schemaname = 'public' and tablename = 'salaries') then
-    alter publication supabase_realtime add table public.salaries;
-  end if;
-end $$;
-notify pgrst, 'reload schema';
-```
-- Fallback: si el error es `PGRST205` o `42P01` (la tabla no existe), `getSalaries` devuelve `{ available:false, byUser:{} }` y la vista muestra un estado vacío sin romperse. Cualquier otro error se lanza y la vista muestra el error con "Reintentar".
+## 3. Interfaces y contratos
+- `tap-race.ts`: `TARGET = 60`, `MAX_MS = 15000`, `COUNTDOWN_MS = 3000`, `LEAD_MS = 600` (margen para que llegue `start`), `SEND_EVERY_MS = 100`.
+- `type Phase = 'connecting'|'lobby'|'countdown'|'playing'|'finishing'|'result'|'aborted'`.
+- `interface PlayerState { id: string; online: boolean; ready: boolean; count: number; seq: number; finishMs: number | null; final: boolean }`.
+- `interface GameState { phase: Phase; gameId: string | null; me: PlayerState; peer: PlayerState; startAtLocal: number | null; winner: 'me'|'peer'|'tie'|null; abortReason: 'peer_left'|'hidden'|'timeout'|null; session: { me: number; peer: number; ties: number } }`.
+- `type GameEvent = presence{peerOnline} | ready{who,ready} | start{gameId,startAtLocal} | tick{now} | tap{now} | progress{gameId,count,seq} | final{who,gameId,count,finishMs} | abort{reason} | rematch`.
+- `reducer(s, e): GameState` puro; ignora eventos de otro `gameId`; `progress` solo aplica si `seq > peer.seq` y `count >= peer.count` (idempotente, tolera duplicados/desorden); `tap` solo en `playing` y si `count < TARGET`; al llegar a TARGET fija `finishMs = now - startAtLocal`.
+- `decideWinner(a:{count,finishMs}, b:{count,finishMs})`: ambos con `finishMs` → menor gana (igual → `tie`); solo uno → ese; ninguno → más toques; iguales → `tie`. Puro y simétrico: ambos clientes calculan lo mismo con los dos `final`.
+- `pickHost(ids: string[])`: menor `id` lexicográfico (determinista, sin negociación).
+- `clock-sync.ts`: `offsetFromSample(t0, tHost, t1) → { offset: tHost - (t0+t1)/2, rtt: t1 - t0 }`; `bestOffset(samples)` = offset del menor rtt; `toLocalTime(hostTs, offset) = hostTs - offset`.
+- Canal: `supabase.channel('game:juego-1', { config: { broadcast: { self:false }, presence: { key: user.id } } })`. Eventos broadcast: `ready{userId,ready}`, `ping{id,t0}`, `pong{id,t0,tHost}`, `start{gameId,startAtHost,target,maxMs}`, `progress{gameId,userId,count,seq}`, `final{gameId,userId,count,finishMs}`, `abort{gameId,reason}`, `rematch{userId}`. `gameId = crypto.randomUUID()` generado por el host.
+- `useTapRace(user, partner) → { state, tap(), setReady(b), rematch(), leave() }`.
+- `useGameSession() → { status, user, partner }` (partner = `allUsers.find(u => u.id !== user.id)`).
 
-## 4. Contratos
-- `types.ts`: `Route` + `'calculadora'`; `interface SalaryState { available: boolean; byUser: Record<string, number> }`.
-- `services.ts`: `getSalaries(): Promise<SalaryState>` (select `user_id, amount`); `saveSalaries(entries: {userId: string; amount: number}[], actorId: string): Promise<void>`, que hace `upsert` con `onConflict:'user_id'`, `updated_by: actorId` y `updated_at` ISO, y lanza si hay error. Validar antes: entero, 0 ≤ amount ≤ 999.999.999.
-- `queries.ts`: `keys.salaries = ['salaries']`, `salariesOptions`, `useSalaries(enabled)`, `setSalariesCache(qc, fn)`, y `prefetchQuery(salariesOptions)` en `prefetchAllViews`.
-- `realtime.ts`: `useSalariesRealtime(enabled)` con canal `'salaries'`. Cada evento invalida `keys.salaries` (son 2 filas, no hace falta merge fino); también revalida al reconectar y al volver a la pestaña, igual que shopping. Se monta en page.tsx.
-- `app/lib/split.ts` (sin imports, para poder ejecutarlo con node):
-  `export const PERCENT_DECIMALS: number | null = 0` (null = proporción exacta);
-  `export interface Share { id: string; salary: number; percent: number; amount: number }`;
-  `export function splitProportional(amount: number, salaries: {id: string; salary: number}[], percentDecimals = PERCENT_DECIMALS): Share[] | null`.
-  - Devuelve null si la suma de sueldos es 0. amount ≤ 0 o NaN se trata como 0. Cálculo interno con BigInt (evita perder precisión con montos grandes).
-  - Si `percentDecimals` es un número: los % se redondean por mayor resto para que sumen exactamente 100. El monto se reparte con esos % y el residuo en pesos va por mayor resto. Si es null: el monto se reparte directo por sueldo, también por mayor resto.
-  - Empates: gana el sueldo mayor y, si sigue el empate, el orden de entrada. Invariante: la suma de los `amount` es exactamente el monto.
-- `format.ts`: `Format.thousands(n)` con `Intl.NumberFormat('es-CL', { maximumFractionDigits:0, useGrouping:'always' })`, que da "1.500" y "1.500.000". `parseAmountInput(text, maxDigits = 12): number | null` corta en la primera coma, quita todo lo que no sea dígito (`$`, `.`, `-`, espacios), recorta a `maxDigits` y devuelve null si queda vacío.
-- `AmountInput.tsx`: input controlado `{ id, value: number|null, onChange(n|null), maxDigits, label?, ...aria }`, con `type="text" inputMode="numeric" autoComplete="off" enterKeyHint="done"`. Muestra el valor formateado en cada tecla y repone el cursor contando dígitos para que no salte al final.
-- `SalaryModal.tsx`: `{ users: User[]; salaries: Record<string,number>; actor: User; onClose(): void; showToast(m): void }`. Usa `<dialog>` + `.modal-form` + `.modal-actions` igual que ShopEditModal: una fila con avatar y un AmountInput (máx. 9 dígitos) por persona, Cancelar/Guardar, botón deshabilitado y "Guardando…" mientras guarda. Optimista: aplica `setSalariesCache` y llama `saveSalaries`. Si falla, revierte, muestra un toast y deja el modal abierto. Si funciona, muestra "Sueldos actualizados" y cierra. Se carga con `dynamic` y se agrega a WarmUp.
+## 4. Diseño
+4.1 Rutas/navegación
+- Drawer: `<Link href="/juego-1">` (next/link, navegación cliente: conserva QueryClient y toasts). Antes de navegar guarda `sessionStorage['fortachones-return'] = location.hash` (try/catch).
+- Volver: botón `.icon-btn` con `#i-left` en una topbar propia (mismas clases `.topbar .inner .brand`) → `Link href={'/' + (hash guardado || '#cuentas')}`. El botón atrás del navegador funciona por historial. `getRoute()` lee el hash al montar `/`.
+- Guard: `storedSession==='no'` o `restoreSession` null → renderizar `LoginView` en la misma ruta (`onLogin` → `getAllProfiles` y seguir), sin redirect (evita perder el destino). Con `'yes'` se muestra skeleton hasta tener user, sin parpadeo de login.
+- Sin partner (perfil faltante) → mensaje vacío + volver.
+4.2 Tiempo real (protocolo)
+- Lobby: Presence `track({ userId, name })`; `presence sync` → `peerOnline`. Texto "Esperando a {partner}…" / "{partner} está aquí". Botón "Listo" (toggle) broadcast `ready`; al recibir `sync` el cliente re-emite su `ready` (quien llega tarde lo ve).
+- Reloj: al haber ambos online, el no-host hace 5 `ping` (cada 150 ms), el host responde `pong` con `Date.now()`; se toma `bestOffset`. Se repite antes de cada partida.
+- Inicio: ambos listos → solo el host emite `start{startAtHost = Date.now() + LEAD_MS + COUNTDOWN_MS}`; host y guest convierten a `startAtLocal` (el host con offset 0). Cuenta 3-2-1 dibujada desde `startAtLocal - now` con `requestAnimationFrame` (no setInterval). Tras `start` se usa `performance.now()` anclado (`startPerf = performance.now() + (startAtLocal - Date.now())`) para que cambios de hora del sistema no afecten.
+- Ronda: meta 60 toques con tope 15 s. Toque → `dispatch(tap)` inmediato (UI optimista). Throttle: cada 100 ms, si `count` cambió, envía `progress{count, seq++}` (≤10 msg/s por cliente, total ≤20 msg/s). Se envía el total, no deltas.
+- Fin: al llegar a meta o a `MAX_MS`, cada cliente emite `final` y lo reenvía cada 400 ms hasta recibir el `final` del otro (máx. 8). Ambos calculan `decideWinner` con los dos `final` (autoridad compartida, sin host: mismo input → mismo resultado). Si a los 3 s tras el fin falta el `final` del otro → `aborted('timeout')`.
+- Revancha: `rematch` → vuelve a lobby con `ready=false` y nuevo `gameId`; marcador de sesión en memoria (`session`).
+- Desconexión: Presence `leave` del peer en `countdown/playing/finishing` → `aborted('peer_left')` + toast; en lobby solo cambia el texto. Reconexión → lobby (no se reanuda). `visibilitychange: hidden` durante la partida → `abort{reason:'hidden'}` (los timers en segundo plano se congelan). Estado `CHANNEL_ERROR/TIMED_OUT` → fase `connecting` con reintento del propio cliente.
+- Anti-trampa básico: ignorar `progress` con `count > TARGET` o salto >30 en 100 ms; ignorar `final` con `finishMs < 2000`.
+- Batería: canal solo montado en `/juego-1`; rAF solo en countdown/playing; `removeChannel` al desmontar.
+4.3 UX
+- Móvil-first: topbar (volver, "Carrera de toques"), `.band` con el estado y marcador de sesión, dos `RaceLane` (yo arriba), zona de toque grande (`button.race-pad`, ≥45 vh) con el contador, overlay de cuenta regresiva (`aria-live="assertive"`), resultado con avatar ganador, "Revancha" (`.btn`) y "Salir" (`.btn-ghost`).
+- Zona de toque: `touch-action: manipulation; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; -webkit-tap-highlight-color: transparent`; handler en `onPointerDown` con `preventDefault()` (no `click`: menos latencia y sin doble conteo); multi-touch permitido (cada pointerdown cuenta). Contenedor del juego `overscroll-behavior: none` y sin scroll durante `playing`.
+- `navigator.vibrate?.(8)` opcional en cada toque (desactivable con un switch guardado en localStorage); vibración larga al ganar. Sin sonido.
+- Wake lock: `navigator.wakeLock?.request('screen')` en countdown, se libera en result/abort/desmontaje; se re-pide al volver visible.
+- A11y: la zona es un `<button>` con `aria-label="Tocar"`; barras con `role="progressbar" aria-valuenow/max`; resultado en `aria-live="polite"`. Teclado: Espacio/Enter cuenta (útil para pruebas en escritorio).
+- Oscuro: solo tokens; `prefers-reduced-motion` desactiva animaciones de barra/escala (el ancho cambia sin transición).
+4.4 Push `game_invite` (fase 3, recomendado en v1)
+- Botón "Invitar a {partner}" en el lobby cuando el peer no está online (cooldown 60 s) → `notifyPartner({ type:'game_invite', refId: Date.now(), title:'Carrera de toques', body:'{nombre} te invita a jugar' })`.
+- `types.ts`: añadir `'game_invite'` a `NotificationType`. `route.ts`: añadir a `TYPED`. `push-server.ts`: `PushPayload.route` admite `null` y case `game_invite` → `{ url:'/juego-1', route:null, tag:'game-invite' }`.
+- `sw.js` notificationclick: si el cliente existente no está en `/` o el `url` destino no es `/` (pathname distinto), usar `existing.navigate(url)` y luego `focus()`; si no, el `postMessage` actual. Esto también arregla tocar una push de tarea con la ventana en `/juego-1` (hoy nadie escucha el mensaje ahí).
+- AppShell: sección "Juego" y navegación con `useRouter().push('/juego-1')`.
 
-## 5. UX de CalculadoraView (memo, mismo patrón que SuperduperView)
-- Banda: `h1` "Calculadora" y `band-note` "Total sueldos $2.700.000", o "Sin sueldos aún" si no hay.
-- Panel 1 "Monto a repartir" (`.panel narrow`): `.field` con AmountInput (máx. 12 dígitos). Debajo, `.bill-grid` con 2 `.bill` (`div`, no botón) por persona: avatar en `bill-media data-user`, `bill-name` con el nombre, `bill-amount` con `Format.money(parte)` y `bill-by` con "55 % del total". Abajo, el hint "Suman $100.000". El cálculo corre en cada tecla, sin botón.
-- Panel 2 "Sueldos": `panel-head` con h2 y `btn btn-ghost` "Editar sueldos" (deshabilitado si `available=false`), 2 filas avatar + nombre + `Format.money(sueldo)` + %, y el total.
-- Personas: `allUsers` ordenados `fortachon`, `fortachona`. Mientras no haya perfiles o la query esté pendiente, se muestra `BillGridSkeleton count=2`.
-- Estados:
-  - Sin tabla: `.empty` "La calculadora aún no está configurada" y sueldos en $0.
-  - Ambos sueldos en 0: `.empty` "Ingresa los sueldos para calcular" con el botón de editar.
-  - Monto vacío: las tarjetas muestran $0.
-  - Un sueldo en 0: esa persona paga 0 (0 %) y la otra el 100 %.
-  - Error: `.form-error` con un botón "Reintentar" que hace `refetch`.
-- % visible: entero por defecto (D1), formateado como "55 %" con `Intl` es-CL.
-- Accesibilidad: label visible en cada input; resultados en `aria-live="polite"`; foco al primer input al abrir el modal; `enterKeyHint`. Los inputs ya están excluidos del swipe con mouse (`MOUSE_IGNORE`).
-- CSS: reutilizar clases existentes. Solo se permite agregar 1 o 2 reglas `.calc-*` en globals.css (fila del total, separación) con los tokens actuales, sin tocar reglas existentes.
+## 5. SOLID
+- SRP: reglas (reducer/winner/clock) puras; transporte en el hook; UI solo pinta. Testeable sin red.
+- OCP: nuevas reglas (otro modo) = nuevas constantes/criterio en `tap-race.ts`, sin tocar el transporte.
+- DIP: la vista depende de la interfaz de `useTapRace`, no de Supabase.
+- No se toca `ROUTES` ni el swipe: el juego no altera el contrato de la SPA.
 
-## 6. Archivos y orden de implementación
-1. `app/lib/split.ts` + funciones nuevas en `format.ts` + `scripts/check-split.mjs`, que importa `../app/lib/split.ts` y `../app/lib/format.ts`, usa `node:assert` y se ejecuta con `node scripts/check-split.mjs`.
-2. `docs/calculator-setup.md` (SQL de la sección 3, verificación y prueba manual).
-3. types.ts → services.ts → queries.ts (con prefetch) → realtime.ts.
-4. `AmountInput.tsx` → `SalaryModal.tsx` → `views/CalculadoraView.tsx`.
-5. Integración: page.tsx (dynamic, rama de render, `useSalariesRealtime`), AppShell (ítem del drawer), WarmUp (`import('./SalaryModal')`), globals.css (mínimo).
+## 6. Orden de implementación
+1. `tap-race.ts` + `clock-sync.ts` + `scripts/check-tap-race.mjs` (verde).
+2. Ruta: `page.tsx`, `TapRaceRoute`, skeleton, `useGameSession`, guard con LoginView, topbar volver.
+3. Enlace en el drawer + `sessionStorage` de retorno.
+4. `useTapRace`: Presence/lobby → ready → reloj → start/cuenta → progress → final → revancha → abort.
+5. UI de juego, CSS `.race-*`, vibración, wake lock, reduced-motion.
+6. Fase 3: `game_invite` (types, push-server, route.ts, sw.js, AppShell). `docs/game-setup.md`.
+7. `npx tsc --noEmit`, `npm run lint`, `npm run build`, `node scripts/check-tap-race.mjs`.
 
-## 7. Criterios de aceptación y pruebas
-- `npx tsc --noEmit`, `npm run lint`, `npm run build` y `node scripts/check-split.mjs` pasan sin errores.
-- Casos de `splitProportional` (orden `[fortachon, fortachona]`):
-  1. 1.500.000 / 1.200.000, 100.000 → 55 % / 45 %, 55.000 / 45.000. Con null: 55.556 / 44.444.
-  2. Mismos sueldos, monto 1 → 1 / 0.
-  3. 1.000.000 / 1.000.000, monto 101 → 51 / 50 (empate: gana el orden de entrada).
-  4. 101 / 99 (50,5 % / 49,5 %) → % 51 / 49 (gana el sueldo mayor).
-  5. 1 / 2 → % 33 / 67 (suman 100).
-  6. 0 / 1.000.000, monto 50.000 → 0 / 50.000, 0 % / 100 %.
-  7. 0 / 0 → null.
-  8. Monto 0, negativo o NaN → 0 / 0.
-  9. Monto 999.999.999.999 → la suma es exacta.
-  10. En todos los casos la suma de las partes es igual al monto.
-- Casos de `parseAmountInput` y `thousands`: "1.500.000" → 1500000; "$ 1.500.000" → 1500000; "-500" → 500; "007" → 7; "1500,75" → 1500; "" y "abc" → null; 13 dígitos → se recortan a 12; `thousands(1500)` = "1.500"; `thousands(0)` = "0".
-- Pruebas manuales con dos sesiones (A y B):
-  - El orden del drawer y los 6 puntos de página son correctos.
-  - Swipe a la derecha desde Mantenedor abre Calculadora y desde Calculadora no hay vista más a la izquierda.
-  - `/#calculadora` abre la vista directo.
-  - A edita los sueldos y B los ve sin recargar.
-  - Escribir 100000 muestra "100.000" con el cursor estable y 55.000 / 45.000.
-  - Antes del SQL la vista muestra el estado vacío y la app no falla.
-  - Modo oscuro, teclado numérico en Android y logout (`qc.clear` borra los sueldos de la cache).
-- Seguridad (no ejecutado por el planner): con la clave anon y sin sesión, `select` a `salaries` devuelve 0 filas o error.
+## 7. Decisiones abiertas (recomendación por defecto)
+- Criterio: primero a 60 toques, tope 15 s (si nadie llega gana el de más toques). Cumple "llenar la barra" y acota la duración (~8-10 s a 6-7 toques/s).
+- Marcador histórico: NO en v1 (marcador de sesión en memoria). Requiere tabla + RLS + decidir quién escribe (sería el host). SQL borrador en docs para v2.
+- Push de invitación: SÍ, como último paso independiente (poco código, reutiliza todo el pipeline).
+- Sonido: NO (autoplay, latencia en móviles). Vibración: SÍ, opcional.
+- Sala única `game:juego-1` (solo hay una pareja).
 
-## 8. Riesgos y deuda
-- El redondeo del % a entero se desvía hasta 0,5 % del monto frente a la proporción exacta. Se informa al usuario (D1).
-- Que `useGrouping:'always'` llegue a todos los navegadores: es soportado en navegadores modernos y Node 24. Si no, el texto cae a "1500", lo que solo afecta lo visual.
-- La RLS depende de que solo la pareja tenga perfil. Si se agrega un tercer usuario, hay que revisar las policies.
-- Hay caché de sueldos en memoria (React Query, sin persistencia): aceptable.
-- Deuda detectada (sin abordar): la lista del drawer está duplicada respecto de ROUTES; no existe una suite de tests.
+## 8. Criterios de aceptación
+- `/juego-1` carga con skeleton y sin parpadeo de login si hay sesión; sin sesión muestra LoginView.
+- El drawer muestra el enlace; no aparece en page-dots, swipe ni `ROUTES`; "Volver" regresa al hash previo.
+- Con 2 dispositivos: lobby refleja presencia, la cuenta regresiva termina con ≤150 ms de diferencia, las barras del rival se actualizan ~10 veces/s, ambos ven el mismo ganador/empate.
+- Peer sale a media partida → abort con aviso en ≤5 s. Revancha funciona 3+ veces seguidas.
+- Push de tarea con la ventana en `/juego-1` abre la tarea; push `game_invite` abre `/juego-1`.
+- tsc, lint, build y script en verde; build lista `/juego-1` como estática.
 
-## 9. Decisiones abiertas (valor por defecto entre paréntesis)
-- D1. ¿El % se redondea a entero antes de repartir, como en el ejemplo (55.000 / 45.000)? (Sí, `PERCENT_DECIMALS=0`; la alternativa exacta da 55.556 / 44.444.) ¿Mostrar decimales en el %? (No.)
-- D2. ¿Quién edita qué sueldo? (Ambos editan ambos y se registra `updated_by`; la alternativa es "cada uno el suyo", ver nota en el SQL.)
-- D3. ¿Guardar historial de sueldos? (No; `updated_at` basta.)
-- D4. ¿Redondear a pesos sin decimales? (Sí, CLP entero, y la suma de las partes es exactamente el monto.)
-- D5. ¿Notificar cambios de sueldo? (No, es un dato sensible.)
+## 9. Casos de prueba
+- Script (lógica pura): `decideWinner` (ambos meta, menor `finishMs`; mismo `finishMs` → tie; uno solo meta; ninguno, más toques; iguales → tie; simetría a/b); reducer: `tap` fuera de `playing` no cuenta, no supera TARGET, `progress` duplicado/desordenado (seq menor) se ignora, `gameId` ajeno se ignora, `peer_left` en playing → aborted, en lobby no; `rematch` resetea counts y conserva `session`; `pickHost` estable; `bestOffset` elige menor rtt; `toLocalTime` con offset ±.
+- API `/api/push/notify` (fase 3): feliz `game_invite` → sent; 400 sin `payload.body`; 401 secreto erróneo; self → skipped; sin suscripciones → skipped; 500 sin VAPID. (404 no aplica a tipos con payload.)
+- UI/hooks manual: dos navegadores (normal + incógnito, cada uno un usuario) y dos celulares en la misma red y en 4G; pestaña a segundo plano en countdown y en playing; modo avión 2 s; doble toque rápido no hace zoom; scroll bloqueado; oscuro/claro; reduced-motion; teclado.
+- Bordes: ambos pulsan "Listo" a la vez (solo el host emite start); host se va antes del start; relojes desfasados minutos (offset lo corrige); cambio de hora del sistema durante la partida.
+
+## 10. Riesgos y deuda
+- Latencia/relojes: offset por RTT/2 asume simetría (error típico 10-50 ms); aceptable para un juego de pareja. Monitorear empates "falsos".
+- Throttling en segundo plano: por eso se aborta en `hidden`.
+- Realtime: cuotas Free (msg/s, conexiones); 20 msg/s está holgado. Canal público: cualquiera autenticado podría unirse (solo hay 2 usuarios).
+- iOS: sin `navigator.vibrate`; wake lock solo iOS 16.4+.
+- Deuda (solo anotar): lógica de sesión duplicada entre `page.tsx` y `useGameSession`; tema aplicado solo por AppShell (no hay script de tema en layout → posible flash en carga directa); `PushPayload.route` acoplado a vistas hash; `sw.js` hoy no navega si la ventana está en otra ruta.

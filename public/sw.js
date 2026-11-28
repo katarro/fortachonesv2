@@ -33,6 +33,19 @@ self.addEventListener('notificationclick', event => {
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const existing = clients.find(c => new URL(c.url).origin === self.location.origin);
     if (existing) {
+      // La app hash-SPA solo escucha mensajes en "/". Si la ventana esta en otra ruta (p. ej. /juego-1) o el destino
+      // es otra ruta, se navega a la URL completa (la SPA lee ?task=... al montar).
+      const target = new URL(url || '/', self.location.origin);
+      if (new URL(existing.url).pathname !== target.pathname) {
+        try {
+          const navigated = await existing.navigate(target.href);
+          await (navigated || existing).focus();
+          return;
+        } catch {
+          await self.clients.openWindow(target.href);
+          return;
+        }
+      }
       await existing.focus();
       if (taskId != null) existing.postMessage({ type: 'open-task', taskId, focus });
       else if (route) existing.postMessage({ type: 'navigate', route });
